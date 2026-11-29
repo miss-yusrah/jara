@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 }
 
 const fmt = (v: number) => v.toLocaleString('en-US')
-const naira = (v: number) => `₦${v.toLocaleString('en-NG')}`
+const naira = (v: number) => `₦${Math.round(v).toLocaleString('en-NG')}`
 const eyebrow = 'text-[11px] font-bold tracking-[0.14em] text-forest/70 uppercase'
 
 export default async function MetricsPage() {
@@ -50,7 +50,7 @@ export default async function MetricsPage() {
           <Hero label="GoodDollar users" value={fmt(m.users.goodDollar)} sub={`of ${fmt(m.users.total)} sign-ups · ${fmt(m.users.newThisWeek)} new this week`} />
           <Hero label="G$ claimed" value={`G$ ${fmt(m.claims.gd)}`} sub={`${fmt(m.claims.count)} claims by ${fmt(m.claims.people)} people`} />
           <Hero label="Airtime & data paid" value={naira(airtimeData.ngn)} sub={`${fmt(airtimeData.count)} top-ups · G$ ${fmt(airtimeData.gd)}`} />
-          <Hero label="Cashed out to banks" value={naira(m.cashouts.ngn)} sub={`${fmt(m.cashouts.count)} cash outs via GoodCash`} />
+          <Hero label="Cashed out to banks" value={naira(m.cashouts.ngn)} sub={`${fmt(m.cashouts.count)} cash out${m.cashouts.count === 1 ? '' : 's'} via GoodCash`} />
         </div>
       </section>
 
@@ -135,7 +135,7 @@ export default async function MetricsPage() {
 
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <Stat label="Rewards paid" value={`G$ ${fmt(m.rewards.gd)}`} sub={`${fmt(m.rewards.count)} rewards: streaks, bonuses, invites and the bounty`} />
-          <Stat label="Invite milestones paid" value={`G$ ${fmt(m.referrals.gd)}`} sub={`${fmt(m.referrals.count)} milestones of verified friends`} />
+          <Stat label="Invite milestones paid" value={`G$ ${fmt(m.referrals.gd)}`} sub={`${fmt(m.referrals.count)} milestone${m.referrals.count === 1 ? '' : 's'} of verified friends`} />
         </div>
       </section>
 
