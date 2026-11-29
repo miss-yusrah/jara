@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic'
 
 export const metadata: Metadata = {
   title: 'Jara metrics',
-  description: 'Live numbers from Jara: GoodDollar users, G$ circulation, G$ claimed, airtime and data paid, cash outs and the Jara Streak bounty.',
+  description: 'Live numbers from Jara: GoodDollar users, G$ moved through Jara, G$ claimed, airtime and data paid, cash outs and the Jara Streak bounty.',
 }
 
 const fmt = (v: number) => v.toLocaleString('en-US')
@@ -43,7 +43,7 @@ export default async function MetricsPage() {
         <p className={eyebrow}>Public metrics</p>
         <h1 className="mt-3 text-[clamp(2.25rem,6vw,4rem)] leading-[1] font-semibold tracking-[-0.05em]">Jara in numbers</h1>
         <p className="mt-4 max-w-2xl text-base leading-relaxed text-ink/60">
-          Live totals from Jara, counted from completed activity only, with G$ circulation also logged on Celo. No names or wallets are shown. Updated {updated} (Lagos time), refreshed every minute.
+          Live totals from Jara, counted from completed activity only. No names or wallets are shown. Updated {updated} (Lagos time), refreshed every minute.
         </p>
       </section>
 
@@ -64,12 +64,12 @@ export default async function MetricsPage() {
             <div>
               <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight"><Icon name="coins" className="h-5 w-5 text-forest" /> G$ circulation</h2>
               <p className="mt-4 text-[clamp(2.5rem,6vw,3.5rem)] leading-none font-semibold tracking-[-0.05em] tabular-nums">G$ {fmt(c.gd)}</p>
-              <p className="mt-3 text-sm text-ink/55">moved through Jara in {fmt(c.movements)} completed G$ movements</p>
+              <p className="mt-3 text-sm text-ink/55">moved through Jara in {fmt(c.movements)} completed G$ movements (a G$ claimed and later spent counts in both)</p>
               {contract && (
                 <p className="mt-4 text-sm text-ink/60">
-                  Every movement is also logged on Celo by the{' '}
+                  Counted from Jara&apos;s records. Jara also reports G$ activity to the{' '}
                   <a href={`https://celoscan.io/address/${contract}`} target="_blank" rel="noreferrer" className="font-semibold text-forest underline">JaraTelemetry contract</a>
-                  {' '}(<a href="/api/telemetry" className="underline hover:text-ink">on-chain totals</a>).
+                  {' '}on Celo, which so far covers only part of it (<a href="/api/telemetry" className="underline hover:text-ink">on-chain totals</a>).
                 </p>
               )}
             </div>
