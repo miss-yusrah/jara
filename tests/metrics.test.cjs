@@ -37,6 +37,12 @@ test('public metrics count completed activity only, by kind, and never expose pe
   assert.deepEqual(m.data, { count: 1, gd: 400, ngn: 600, people: 1 })
   assert.deepEqual(m.cashouts, { count: 1, ngn: 3200, people: 1 })
   assert.deepEqual(m.topups, { count: 1, ngn: 5000, people: 1 })
+  // Circulation: completed G$ movements only (claims 180 + bills 600); cash outs and failed or zero rows don't count.
+  assert.equal(m.circulation.gd, 780)
+  assert.equal(m.circulation.movements, 5)
+  assert.deepEqual(m.circulation.byKind.claim, { count: 3, gd: 180 })
+  assert.deepEqual(m.circulation.byKind.pay, { count: 2, gd: 600 })
+  assert.deepEqual(m.circulation.byKind.reward, { count: 0, gd: 0 })
   assert.equal(m.daily.length, 30)
   assert.equal(m.daily.reduce((s, d) => s + d.claims, 0), 3)
   assert.equal(m.daily.at(-1).claims, 2)

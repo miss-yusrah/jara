@@ -11,6 +11,10 @@ const one = async (sql: string, args: (string | number)[] = []) => (await run(sq
 const n = (v: unknown) => Number(v ?? 0)
 const gdOf = (wei: unknown) => Math.round(n(wei) / 1e18)
 
+// G$ circulation: every completed G$ movement inside Jara, the same kinds the JaraTelemetry contract
+// totals on Celo (claims, deposits, AI answers, bills, refunds, rewards).
+const CIRCULATION = ['claim', 'deposit', 'ai', 'pay', 'refund', 'reward'] as const
+
 export interface DayPoint { day: string; signups: number; claims: number; claimedGd: number }
 
 async function compute() {
@@ -18,7 +22,7 @@ async function compute() {
   const weekAgo = now - 7 * DAY
   const since = now - 30 * DAY
 
-  const [users, claims, bills, cash, rewards, referral, days] = await Promise.all([
+  const [users, claims, bills, cash, rewards, referral, days, moved] = await Promise.all([
     one(`SELECT COUNT(*) AS total,
            SUM(CASE WHEN connected = 1 THEN 1 ELSE 0 END) AS gd,
            SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS week
@@ -38,7 +42,19 @@ async function compute() {
            SELECT (created_at + ${LAGOS_OFFSET}) / ${DAY} AS d, 0, 1, CAST(amount_wei AS REAL) FROM activity
              WHERE type = 'claim' AND status = 'done' AND amount_wei != '0' AND created_at >= ?
          ) GROUP BY d ORDER BY d`, [since, since]),
+    run(`SELECT type, COUNT(*) AS n, COALESCE(SUM(CAST(amount_wei AS REAL)), 0) AS wei FROM activity
+         WHERE status = 'done' AND amount_wei IS NOT NULL AND amount_wei != '0' AND type IN (${CIRCULATION.map(() => '?').join(',')})
+         GROUP BY type`, [...CIRCULATION]),
   ])
+  const byKind = Object.fromEntries(CIRCULATION.map((type) => {
+    const r = moved.rows.find((x) => x.type === type)
+    return [type, { count: n(r?.n), gd: gdOf(r?.wei) }]
+  })) as Record<(typeof CIRCULATION)[number], { count: number; gd: number }>
+  const circulation = {
+    gd: gdOf(moved.rows.reduce((sum, r) => sum + n(r.wei), 0)),
+    movements: moved.rows.reduce((sum, r) => sum + n(r.n), 0),
+    byKind,
+  }
 
   const bill = (jar: string) => {
     const r = bills.rows.find((x) => x.jar === jar)
@@ -69,6 +85,7 @@ async function compute() {
     topups: cashType('topup'),
     rewards: { count: n(rewards.n), gd: gdOf(rewards.wei) },
     referrals: { count: n(referral.n), gd: Math.round(n(referral.gd)) },
+    circulation,
     bounty: await bountyStats(),
     daily,
   }
