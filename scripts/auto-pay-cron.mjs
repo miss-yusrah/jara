@@ -22,6 +22,7 @@ try {
     busy: results.filter((r) => r.status === 'busy').length,
     retries: results.filter((r) => r.status === 'retry').length,
     payments: results.reduce((sum, r) => sum + (r.payments ?? 0), 0),
+    billsSettled: result.bills?.settled ?? 0, billsProcessing: result.bills?.stillPending ?? 0,
   }
   await mkdir(new URL('data/', root), { recursive: true })
   await writeFile(new URL('data/auto-pay-status.json.tmp', root), JSON.stringify(status) + '\n', { mode: 0o600 })
