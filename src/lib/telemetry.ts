@@ -68,6 +68,28 @@ async function pending(limit: number): Promise<{ id: string; entry: Entry }[]> {
 
 let flushing: Promise<unknown> | null = null
 
+/** Room for gas-price movement between the check and the send (viem's max fee sits above the current price). */
+const FEE_HEADROOM_PCT = 150n
+
+/**
+ * How many of `count` entries the reporter can pay for, given the gas estimate for all of them. Gas grows
+ * about linearly per entry on top of a fixed cost per transaction, so this scales down with room to spare.
+ */
+export function affordableCount(count: number, gasForAll: bigint, balance: bigint, gasPrice: bigint): number {
+  if (count <= 0) return 0
+  const cost = gasForAll * gasPrice * FEE_HEADROOM_PCT / 100n
+  if (cost <= balance) return count
+  const fit = Number((BigInt(count) * balance) / cost) - 1
+  return Math.max(0, Math.min(count, fit))
+}
+
+let warnedAt = 0
+function lowGasWarning(address: string, balance: bigint, need: bigint) {
+  if (Date.now() - warnedAt < 3_600_000) return
+  warnedAt = Date.now()
+  console.error(`[telemetry] reporter ${address} needs CELO: has ${Number(balance) / 1e18}, the next event needs about ${Number(need) / 1e18}. On-chain log paused until it is topped up.`)
+}
+
 /** Writes pending app events to the JaraTelemetry contract in batches. Safe to call often. */
 export async function flushTelemetry(maxBatches = 4): Promise<{ sent: number; txs: string[]; skipped?: string }> {
   const cfg = telemetryConfig()
@@ -81,9 +103,27 @@ export async function flushTelemetry(maxBatches = 4): Promise<{ sent: number; tx
     let sent = 0
     const txs: string[] = []
     for (let b = 0; b < maxBatches; b++) {
-      const batch = await pending(BATCH)
+      let batch = await pending(BATCH)
       if (!batch.length) break
-      const hash = await wallet.writeContract({ address: cfg.address!, abi, functionName: 'record', args: [batch.map((x) => x.entry)] })
+      // Send only what the reporter's CELO can pay for. A batch it can't afford fails before it is sent,
+      // and the same batch would then fail every run (that stalled the log from 19 Nov 2026).
+      const [balance, gasPrice] = await Promise.all([pub.getBalance({ address: account.address }), pub.getGasPrice()])
+      const estimate = (entries: typeof batch) => pub.estimateContractGas({ account, address: cfg.address!, abi, functionName: 'record', args: [entries.map((x) => x.entry)] })
+      let gas = await estimate(batch)
+      const fit = affordableCount(batch.length, gas, balance, gasPrice)
+      if (fit < batch.length) {
+        if (fit < 1) {
+          lowGasWarning(account.address, balance, gas * gasPrice * FEE_HEADROOM_PCT / 100n)
+          return { sent, txs, skipped: 'reporter needs CELO' }
+        }
+        batch = batch.slice(0, fit)
+        gas = await estimate(batch)
+        if (gas * gasPrice * FEE_HEADROOM_PCT / 100n > balance) {
+          lowGasWarning(account.address, balance, gas * gasPrice * FEE_HEADROOM_PCT / 100n)
+          return { sent, txs, skipped: 'reporter needs CELO' }
+        }
+      }
+      const hash = await wallet.writeContract({ address: cfg.address!, abi, functionName: 'record', args: [batch.map((x) => x.entry)], gas: gas * 12n / 10n })
       const receipt = await pub.waitForTransactionReceipt({ hash })
       if (receipt.status !== 'success') throw new Error(`telemetry batch reverted: ${hash}`)
       for (const x of batch) await run('INSERT OR IGNORE INTO telemetry_sent (id, tx_hash, sent_at) VALUES (?, ?, ?)', [x.id, hash, Date.now()])
