@@ -251,15 +251,7 @@ export async function settlePendingBills(onlyReference?: string, onlyUserId?: st
       const status = (await run('SELECT status FROM activity WHERE id = ?', [row.id])).rows[0]?.status
       if (status === 'done' || status === 'failed') {
         settled++
-        const activity = (await run('SELECT title, detail FROM activity WHERE id = ?', [row.id])).rows[0]
-        const text = `${activity.title}${activity.detail ? ` — ${activity.detail}` : ''}`
-        const notify = await atomic(async (tx) => {
-          const claimed = await tx.execute({ sql: 'INSERT OR IGNORE INTO bill_notices(activity_id, created_at) VALUES (?, ?)', args: [row.id, Date.now()] })
-          if (!claimed.rowsAffected) return false
-          await tx.execute({ sql: "INSERT INTO messages(user_id, role, content, created_at) VALUES (?, 'assistant', ?, ?)", args: [user.id, text, Date.now()] })
-          return true
-        })
-        if (notify && user.tgChatId) await sendMessage(user.tgChatId, text).catch(() => undefined)
+        await notifyBillOutcome(user, Number(row.id))
       } else stillPending++
     } catch (err) {
       console.warn('[bills] will retry settlement', row.id, err instanceof Error ? err.message : err)
@@ -267,6 +259,19 @@ export async function settlePendingBills(onlyReference?: string, onlyUserId?: st
     }
   }
   return { settled, stillPending }
+}
+
+/** Tell the person how a bill ended, once (in the app and on Telegram). */
+async function notifyBillOutcome(user: User, activityId: number) {
+  const activity = (await run('SELECT title, detail FROM activity WHERE id = ?', [activityId])).rows[0]
+  const text = `${activity.title}${activity.detail ? ` — ${activity.detail}` : ''}`
+  const notify = await atomic(async (tx) => {
+    const claimed = await tx.execute({ sql: 'INSERT OR IGNORE INTO bill_notices(activity_id, created_at) VALUES (?, ?)', args: [activityId, Date.now()] })
+    if (!claimed.rowsAffected) return false
+    await tx.execute({ sql: "INSERT INTO messages(user_id, role, content, created_at) VALUES (?, 'assistant', ?, ?)", args: [user.id, text, Date.now()] })
+    return true
+  })
+  if (notify && user.tgChatId) await sendMessage(user.tgChatId, text).catch(() => undefined)
 }
 
 async function settleLegacyBill(user: User, row: import('@libsql/client').Row) {
@@ -287,4 +292,114 @@ async function settleLegacyBill(user: User, row: import('@libsql/client').Row) {
       await updateActivity(Number(row.id), { status: 'refund_pending', detail: 'Legacy payment: reconcile the original transfer and any refund receipts before releasing funds.' })
     }
   })
+}
+
+// ── Support: bills stuck at "processing" ──────────────────────────────────────────────────────────
+// A purchase the provider turned away with an error (for example a low FalconPay balance) stays
+// processing forever: an error never proves it failed, so Jara never resends or refunds on its own.
+// An operator resolves those here, after checking the provider's dashboard.
+
+const STUCK_MIN_AGE_MS = 10 * 60_000
+
+export interface ProcessingBill {
+  activityId: number
+  createdAt: number
+  status: string
+  kind: string
+  network: string | null
+  phoneEnd: string | null
+  amountNgn: number
+  gd: string
+  creditGd: string
+  provider: string | null
+  reference: string | null
+  phase: string | null
+  liveState: string
+  liveMessage: string | null
+  /** Sent to the provider, old enough, and the provider holds no final answer. */
+  resolvable: boolean
+}
+
+async function savedBill(operationId: string | null): Promise<BillData | null> {
+  if (!operationId) return null
+  const saved = (await run('SELECT data FROM money_requests WHERE id = ?', [operationId])).rows[0]
+  return saved?.data ? JSON.parse(String(saved.data)) as BillData : null
+}
+
+/** Every bill still processing, oldest first, with the provider's answer right now. */
+export async function listProcessingBills(): Promise<ProcessingBill[]> {
+  const rows = (await run(`SELECT a.id, a.created_at, a.status, a.jar, a.amount_wei, a.amount_ngn, a.provider, a.provider_ref, a.operation_id, p.credit_wei
+    FROM activity a LEFT JOIN payments p ON p.id = a.operation_id
+    WHERE a.type = 'pay' AND a.status IN ('pending', 'settling', 'refund_pending') ORDER BY a.id LIMIT 100`)).rows
+  const out: ProcessingBill[] = []
+  for (const r of rows) {
+    const data = await savedBill(r.operation_id as string | null)
+    const reference = data?.reference ?? (r.provider_ref as string | null)
+    const providerName = data?.provider ?? (r.provider as string | null)
+    let live: { state: string; message?: string } = { state: 'unknown' }
+    if (reference && providerName && (!data || data.phase === 'submitted')) {
+      live = await getProviderByName(providerName).getStatus(reference).catch((err) => ({ state: 'error', message: err instanceof Error ? err.message : 'lookup failed' }))
+    }
+    const phone = data?.action.phone ?? null
+    out.push({
+      activityId: Number(r.id),
+      createdAt: Number(r.created_at),
+      status: String(r.status),
+      kind: String(r.jar ?? data?.action.kind ?? ''),
+      network: data?.action.network ?? null,
+      phoneEnd: phone ? phone.slice(-4) : null,
+      amountNgn: Number(r.amount_ngn ?? data?.action.amountNgn ?? 0),
+      gd: formatEther(BigInt(String(r.amount_wei ?? data?.amount ?? '0'))),
+      creditGd: formatEther(BigInt(String(r.credit_wei ?? '0'))),
+      provider: providerName,
+      reference,
+      phase: data?.phase ?? null,
+      liveState: live.state,
+      liveMessage: live.message ?? null,
+      resolvable: Boolean(data && data.phase === 'submitted' && r.status !== 'refund_pending' && Date.now() - Number(r.created_at) >= STUCK_MIN_AGE_MS && live.state !== 'success' && live.state !== 'failed'),
+    })
+  }
+  return out
+}
+
+/**
+ * Resolve one stuck bill. 'resend' buys it again under the SAME reference (the provider rejects a
+ * duplicate reference, so it cannot deliver twice); 'refund' returns the G$ or credit to the person.
+ * Without `force`, only a purchase the provider has no record of can be resolved; with it, also one
+ * the provider still reports as pending, which the operator has checked in the provider's dashboard.
+ * If the provider now has a final answer, the bill is simply settled with it instead.
+ */
+export async function resolveStuckBill(activityId: number, choice: 'resend' | 'refund', force = false): Promise<{ ok: boolean; message: string }> {
+  const row = (await run("SELECT id, user_id, status, created_at, operation_id FROM activity WHERE id = ? AND type = 'pay'", [activityId])).rows[0]
+  if (!row) return { ok: false, message: 'No such bill.' }
+  if (row.status !== 'pending' && row.status !== 'settling') return { ok: false, message: `This bill is ${row.status}; nothing to resolve.` }
+  if (Date.now() - Number(row.created_at) < STUCK_MIN_AGE_MS) return { ok: false, message: 'Give the provider at least 10 minutes before resolving a bill.' }
+  const user = await getUserById(String(row.user_id))
+  if (!user) return { ok: false, message: 'Account not found.' }
+  const operationId = String(row.operation_id ?? '')
+  const prepared = await withUserLock(user.id, async () => {
+    const data = await savedBill(operationId)
+    if (!data) return { ok: false as const, message: 'This bill has no saved purchase to resume.' }
+    if (data.phase !== 'submitted') return { ok: false as const, message: `This bill is at the "${data.phase}" step, not waiting on the provider. It settles by itself.` }
+    const live = await getProviderByName(data.provider).getStatus(data.reference).catch(() => ({ state: 'pending' as const, reference: data.reference }))
+    if (live.state === 'success' || live.state === 'failed') {
+      data.outcome = live // A final answer exists: settle with it, whatever was asked.
+    } else if (live.state === 'pending' && !force) {
+      return { ok: false as const, message: 'The provider still reports this as pending. Check its dashboard; resolve with force only if it has no such order.' }
+    } else if (choice === 'resend') {
+      data.phase = 'ready'
+      delete data.outcome
+    } else {
+      data.phase = 'refund'
+    }
+    await run('UPDATE money_requests SET data = ? WHERE id = ?', [JSON.stringify(data), operationId])
+    console.info('[bills] support resolved stuck bill', activityId, live.state === 'success' || live.state === 'failed' ? `settled:${live.state}` : choice, force ? 'forced' : '')
+    return { ok: true as const, action: data.action }
+  })
+  if (!prepared.ok) return prepared
+  // payBill takes the same lock and carries the purchase on from the step saved above.
+  const result = await payBill(user, prepared.action)
+  const status = (await run('SELECT status FROM activity WHERE id = ?', [activityId])).rows[0]?.status
+  if (status === 'done' || status === 'failed') await notifyBillOutcome(user, activityId)
+  return { ok: result.ok || Boolean(result.pending), message: result.message }
 }
