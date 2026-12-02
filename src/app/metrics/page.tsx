@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { Icon } from '@/components/Icon'
-import { publicMetrics, S5_TARGET_VERIFIED, type DayPoint } from '@/lib/metrics'
+import { publicMetrics, type DayPoint } from '@/lib/metrics'
 import { telemetryConfig } from '@/lib/telemetry'
 
 export const dynamic = 'force-dynamic'
@@ -54,18 +54,6 @@ export default async function MetricsPage() {
           <Hero label="G$ claimed" value={`G$ ${fmt(m.claims.gd)}`} sub={`${fmt(m.claims.count)} claims by ${fmt(m.claims.people)} people`} />
           <Hero label="Airtime & data paid" value={naira(airtimeData.ngn)} sub={`${fmt(airtimeData.count)} top-ups · G$ ${fmt(airtimeData.gd)}`} />
           <Hero label="Cashed out to banks" value={naira(m.cashouts.ngn)} sub={`${fmt(m.cashouts.count)} cash out${m.cashouts.count === 1 ? '' : 's'} via GoodCash`} />
-        </div>
-      </section>
-
-      {/* Season 5 stats card */}
-      <section className="mx-auto mt-10 max-w-6xl px-4 sm:px-6">
-        <div className="app-card p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold tracking-tight">GoodBuilders Season 5 stats card</h2>
-            <a href="/metrics/card" download="jara-s5-stats.png" className="app-button-secondary justify-center text-sm">Download PNG</a>
-          </div>
-          {/* eslint-disable-next-line @next/next/no-img-element -- a live PNG drawn by /metrics/card */}
-          <img src="/metrics/card" alt={`Jara team stats card: ${fmt(m.users.total)} users, ${fmt(m.users.goodDollar)} GoodDollar verified, G$ ${fmt(m.circulation.gd)} circulating, Season 5 target ${fmt(S5_TARGET_VERIFIED)} verified users`} width={1200} height={630} className="mt-4 h-auto w-full rounded-2xl" />
         </div>
       </section>
 

@@ -15,9 +15,6 @@ const gdOf = (wei: unknown) => Math.round(n(wei) / 1e18)
 // totals on Celo (claims, deposits, AI answers, bills, refunds, rewards).
 const CIRCULATION = ['claim', 'deposit', 'ai', 'pay', 'refund', 'reward'] as const
 
-/** Jara's GoodBuilders Season 5 goal, shown on the stats card. */
-export const S5_TARGET_VERIFIED = 1000
-
 export interface DayPoint { day: string; signups: number; claims: number; claimedGd: number }
 
 async function compute() {
