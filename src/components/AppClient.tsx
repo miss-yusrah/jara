@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPublicClient, createWalletClient, custom, getAddress, http, parseEther, type EIP1193Provider } from 'viem'
 import { celo } from 'viem/chains'
 import { DISCOS, DISCO_INFO, NETWORKS, NETWORK_INFO, detectNetwork, formatNgn } from '@/lib/catalog'
+import { SelfClaimCard } from './SelfClaim'
 import { Icon, type IconName } from './Icon'
 import { Jar, type JarColor, type JarIcon } from './Jar'
 import { Markdown } from './Markdown'
@@ -899,6 +900,7 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
           <div className="overview-grid">
             <div className="grid min-w-0 content-start gap-6">
               <StreakBanner streak={state.campusStreak} />
+              {!mock && state.user.claimerActive && <SelfClaimCard rootAddress={state.user.rootAddress} onClaimed={async (text) => { flash(text); try { setState(await api<State>('/api/session')) } catch { /* the next refresh catches up */ } }} />}
               <BalanceBar state={state} onProfile={onProfile} onPay={state.config.billsLive ? () => setPaying(true) : undefined} />
               <section className="app-card">
                 <JarShelf jars={snap.jars} onEdit={setEditing} />

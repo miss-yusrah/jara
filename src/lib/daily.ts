@@ -10,6 +10,7 @@ import { snapshot, syncJars, withUserLock } from './jars'
 import { listConnectedUsers, logActivity, type User } from './users'
 import { agentKey } from './wallets'
 import { claimViaContract, rewardDestination } from './claimers'
+import { selfClaimHoldUntil } from './self-claim'
 
 export function lagosDay(offsetDays = 0): string {
   const d = new Date(Date.now() + offsetDays * 86_400_000)
@@ -19,7 +20,7 @@ export function lagosDay(offsetDays = 0): string {
 const gd = (wei: bigint) => `G$ ${Number(formatEther(wei)).toLocaleString('en-US', { maximumFractionDigits: 0 })}`
 
 export interface DailyResult {
-  claimStatus: 'claimed' | 'already_claimed' | 'not_available' | 'gas_low'
+  claimStatus: 'claimed' | 'already_claimed' | 'not_available' | 'gas_low' | 'self_claim_window'
   claimMessage: string
   claimed: bigint
   reward: bigint
@@ -29,8 +30,9 @@ export interface DailyResult {
 }
 
 /** Claim today's UBI, fill the jars, pay any auto-pay bills that are ready. */
-export async function runDaily(user: User, _opts: { force?: boolean } = {}): Promise<DailyResult> {
-  void _opts // Replaying a daily claim is always idempotent, including forced runs.
+export async function runDaily(user: User, opts: { force?: boolean; scheduled?: boolean } = {}): Promise<DailyResult> {
+  // Replaying a daily claim is always idempotent, including forced runs. A scheduled run leaves the
+  // first hours of each claim period to people who claim from their own wallet (self-claim.ts).
   return withUserLock(user.id, async () => {
     user = await authorizedUser(user)
     const today = lagosDay()
@@ -73,8 +75,12 @@ export async function runDaily(user: User, _opts: { force?: boolean } = {}): Pro
     let streak = user.streak
     const lines: string[] = []
 
+    const holdUntil = opts.scheduled && live && period && !recorded ? selfClaimHoldUntil(user, period) : null
     await withUserLock(user.id, async () => {
-      if (live ? !recorded : user.lastClaimDay !== today) {
+      if (holdUntil && Date.now() < holdUntil) {
+        claimStatus = 'self_claim_window'
+        claimMessage = `Claim today's G$ yourself in Jara. If you don't, I'll claim it for you after ${new Date(holdUntil).toLocaleTimeString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' })}.`
+      } else if (live ? !recorded : user.lastClaimDay !== today) {
         let result: Awaited<ReturnType<typeof claimUbi>> = null
         let gasLow = false
         let walletMode = false
@@ -100,17 +106,8 @@ export async function runDaily(user: User, _opts: { force?: boolean } = {}): Pro
         } else if (result && result.amount > 0n) {
           claimStatus = 'claimed'
           claimed = result.amount
-          streak = previousDay === lagosDay(-1) ? user.streak + 1 : previousDay === today ? Math.max(user.streak, 1) : 1
           const feeGd = walletMode ? await gdForCeloFee(result.feeWei) : 0n
-          await atomic(async (tx) => {
-            await tx.execute({ sql: 'UPDATE users SET streak = ?, last_claim_day = ? WHERE id = ?', args: [streak, today, user.id] })
-            const logged = await tx.execute({ sql: `INSERT OR IGNORE INTO activity(user_id, type, amount_wei, tx_hash, title, detail, operation_id, created_at) VALUES (?, 'claim', ?, ?, ?, ?, ?, ?)`, args: [user.id, String(claimed), result!.hash, `Claimed ${gd(claimed)} UBI`, feeGd > 0n ? `Celo network fee ${gd(feeGd)}, repaid from your claimed G$` : null, recordId, Date.now()] })
-            // Only the first time this claim is recorded, so a retried run never charges the fee twice.
-            if (logged.rowsAffected && feeGd > 0n) {
-              const row = (await tx.execute({ sql: 'SELECT gas_owed_wei FROM users WHERE id = ?', args: [user.id] })).rows[0]
-              await tx.execute({ sql: 'UPDATE users SET gas_owed_wei = ? WHERE id = ?', args: [String(BigInt(String(row?.gas_owed_wei ?? '0')) + feeGd), user.id] })
-            }
-          })
+          streak = await recordClaim(user, { recordId, hash: result.hash, amount: claimed, previousDay, feeGd })
           claimMessage = `☀️ Claimed ${gd(claimed)} for you today.`
 
         } else {
@@ -158,12 +155,32 @@ export async function runDaily(user: User, _opts: { force?: boolean } = {}): Pro
   })
 }
 
+/**
+ * Record a confirmed claim once, with the person's claim streak. Shared by the server's own claims and
+ * claims people make from their own wallet. Returns the streak after this claim.
+ */
+export async function recordClaim(user: User, c: { recordId: string; hash: string; amount: bigint; previousDay: string | null; feeGd?: bigint; title?: string }): Promise<number> {
+  const today = lagosDay()
+  const streak = c.previousDay === lagosDay(-1) ? user.streak + 1 : c.previousDay === today ? Math.max(user.streak, 1) : 1
+  const feeGd = c.feeGd ?? 0n
+  await atomic(async (tx) => {
+    const logged = await tx.execute({ sql: `INSERT OR IGNORE INTO activity(user_id, type, amount_wei, tx_hash, title, detail, operation_id, created_at) VALUES (?, 'claim', ?, ?, ?, ?, ?, ?)`, args: [user.id, String(c.amount), c.hash, c.title ?? `Claimed ${gd(c.amount)} UBI`, feeGd > 0n ? `Celo network fee ${gd(feeGd)}, repaid from your claimed G$` : null, c.recordId, Date.now()] })
+    if (!logged.rowsAffected) return // already recorded: never move the streak or charge the fee twice
+    await tx.execute({ sql: 'UPDATE users SET streak = ?, last_claim_day = ? WHERE id = ?', args: [streak, today, user.id] })
+    if (feeGd > 0n) {
+      const row = (await tx.execute({ sql: 'SELECT gas_owed_wei FROM users WHERE id = ?', args: [user.id] })).rows[0]
+      await tx.execute({ sql: 'UPDATE users SET gas_owed_wei = ? WHERE id = ?', args: [String(BigInt(String(row?.gas_owed_wei ?? '0')) + feeGd), user.id] })
+    }
+  })
+  return streak
+}
+
 export async function runDailyForAll(notify: (user: User, text: string) => Promise<void>) {
   const users = await listConnectedUsers()
   const results: { userId: string; ok: boolean; claimStatus?: DailyResult['claimStatus'] | 'reconnect'; error?: string }[] = []
   for (const user of users) {
     try {
-      const r = await runDaily(user)
+      const r = await runDaily(user, { scheduled: true })
       if (r.claimed > 0n || r.paid.length) await notify(user, r.message)
       results.push({ userId: user.id, ok: r.claimStatus !== 'gas_low', claimStatus: r.claimStatus })
     } catch (err) {
