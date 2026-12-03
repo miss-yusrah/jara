@@ -34,13 +34,18 @@ export function telemetryConfig() {
 // (the database is reset when switching to real G$, so activity ids start again from 1).
 const refOf = (s: string, demo: boolean) => keccak256(toBytes(demo ? `jara:${s}` : `jara:real:${s}`))
 
-/** App events not yet written on-chain, oldest first: user joins, then completed G$ movements. */
+/**
+ * App events not yet written on-chain, oldest first: user joins, then completed G$ movements. Each is
+ * recorded against the person's verified GoodDollar root wallet (the wallet GoodDollar's season data
+ * knows), falling back to their Jara wallet only if they have none. Events already on-chain keep the
+ * address they were recorded with: their refs are never sent again.
+ */
 async function pending(limit: number): Promise<{ id: string; entry: Entry }[]> {
   // Activity is flagged demo while the app runs on simulated G$ (CHAIN_MODE=mock).
   const demo = serverConfig().chain.mode === 'mock'
   const out: { id: string; entry: Entry }[] = []
   const joins = await run(
-    `SELECT u.id, CASE WHEN u.claimer_active = 1 THEN u.claimer_address ELSE u.agent_address END AS agent_address FROM users u
+    `SELECT u.id, COALESCE(u.root_address, CASE WHEN u.claimer_active = 1 THEN u.claimer_address ELSE u.agent_address END) AS agent_address FROM users u
      WHERE u.connected = 1 AND NOT EXISTS (SELECT 1 FROM telemetry_sent t WHERE t.id = 'join:' || u.id)
      ORDER BY u.created_at LIMIT ?`,
     [limit],
@@ -51,7 +56,7 @@ async function pending(limit: number): Promise<{ id: string; entry: Entry }[]> {
   }
   if (out.length >= limit) return out
   const acts = await run(
-    `SELECT a.id, a.type, a.amount_wei, CASE WHEN u.claimer_active = 1 THEN u.claimer_address ELSE u.agent_address END AS agent_address FROM activity a JOIN users u ON u.id = a.user_id
+    `SELECT a.id, a.type, a.amount_wei, COALESCE(u.root_address, CASE WHEN u.claimer_active = 1 THEN u.claimer_address ELSE u.agent_address END) AS agent_address FROM activity a JOIN users u ON u.id = a.user_id
      WHERE a.status = 'done' AND a.amount_wei IS NOT NULL AND a.type IN (${ACTIVITY_KINDS.map(() => '?').join(',')})
        AND NOT EXISTS (SELECT 1 FROM telemetry_sent t WHERE t.id = 'act:' || a.id)
      ORDER BY a.id LIMIT ?`,
