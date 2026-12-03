@@ -281,6 +281,16 @@ const SCHEMA = [
     created_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, link)
   )`,
+  // CELO Jara sent to a user's own wallet so they could claim from it: at most one per claim period.
+  `CREATE TABLE IF NOT EXISTS gas_drips (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users (id),
+    address TEXT NOT NULL,
+    amount_wei TEXT NOT NULL,
+    tx_hash TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS gas_drips_time_idx ON gas_drips (created_at)`,
 ]
 
 const globalForDb = globalThis as typeof globalThis & { __jaraDb?: Promise<Client> }

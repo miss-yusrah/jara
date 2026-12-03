@@ -102,6 +102,13 @@ export function serverConfig() {
       fixedNgnPerGd: num('GD_NGN_RATE', 0),
       spreadBps: num('PRICE_SPREAD_BPS', 200),
     },
+    // Users claim their own UBI from their own wallet through JaraDailyClaim, with Jara topping up the
+    // CELO for it. The server claims for anyone who hasn't once the window has passed.
+    selfClaim: {
+      contract: process.env.DAILY_CLAIM_CONTRACT || '',
+      windowHours: num('SELF_CLAIM_WINDOW_HOURS', 12),
+      gasCapCelo: num('SELF_CLAIM_GAS_CAP_CELO', 3),
+    },
     rewards: {
       referralBudgetGd: num('REFERRAL_CAMPAIGN_BUDGET_GD', 10_000),
       referralDailyGd: num('REFERRAL_DAILY_BUDGET_GD', 2_000),

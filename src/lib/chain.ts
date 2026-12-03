@@ -54,7 +54,7 @@ export const CELOSCAN_TX = (hash: string) => `https://celoscan.io/tx/${hash}`
 
 const isMock = () => serverConfig().chain.mode === 'mock'
 
-function publicClient() {
+export function publicClient() {
   return createPublicClient({ chain: celo, transport: http(serverConfig().chain.rpcUrl) })
 }
 
