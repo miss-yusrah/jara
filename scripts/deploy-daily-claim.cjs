@@ -35,7 +35,13 @@ async function main() {
     if (r.status !== 'success' || !r.contractAddress) throw new Error('Deployment failed')
     return r.contractAddress
   })
-  const onchain = await pub.readContract({ address, abi: art.abi, functionName: 'factory' })
+  // Public RPC nodes can lag a block behind the one that mined the deployment: retry the read.
+  let onchain = null
+  for (let i = 0; i < 10 && !onchain; i++) {
+    onchain = await pub.readContract({ address, abi: art.abi, functionName: 'factory' }).catch(() => null)
+    if (!onchain) await new Promise((r) => setTimeout(r, 3000))
+  }
+  if (!onchain) throw new Error(`Deployed at ${address}, but could not read it back yet. Check it, then set DAILY_CLAIM_CONTRACT=${address} by hand.`)
   if (onchain.toLowerCase() !== factory.toLowerCase()) throw new Error('Deployed with the wrong factory')
   fs.appendFileSync(envFile, `\nDAILY_CLAIM_CONTRACT=${address}\n`)
   console.log(`\nJaraDailyClaim deployed at ${address} (saved as DAILY_CLAIM_CONTRACT). Restart the app to switch self-claims on.`)
