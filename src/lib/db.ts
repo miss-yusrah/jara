@@ -291,6 +291,29 @@ const SCHEMA = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS gas_drips_time_idx ON gas_drips (created_at)`,
+  // Partner airtime (src/lib/partner-airtime.ts): one row per quote; tx_hash can pay one order only.
+  `CREATE TABLE IF NOT EXISTS partner_orders (
+    id TEXT PRIMARY KEY,
+    partner TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    network TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    amount_ngn INTEGER NOT NULL,
+    quote_wei TEXT NOT NULL,
+    payer TEXT NOT NULL,
+    treasury TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    tx_hash TEXT UNIQUE,
+    provider TEXT,
+    reference TEXT,
+    outcome TEXT,
+    refund_hash TEXT,
+    message TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS partner_orders_status_idx ON partner_orders (status, created_at)`,
 ]
 
 const globalForDb = globalThis as typeof globalThis & { __jaraDb?: Promise<Client> }
@@ -338,6 +361,10 @@ async function connect(): Promise<Client> {
     "ALTER TABLE payments ADD COLUMN credit_wei TEXT NOT NULL DEFAULT '0'",
     'CREATE UNIQUE INDEX IF NOT EXISTS activity_operation_idx ON activity(operation_id)',
     'CREATE INDEX IF NOT EXISTS streak_runs_open_idx ON streak_runs (event_id, finished_at, paid_at)',
+    // Accounts opened by a purchase through a partner app (e.g. 'goodbuild'), not a Jara sign-up.
+    'ALTER TABLE users ADD COLUMN joined_via TEXT',
+    // The Jara account a delivered partner order was recorded on ('' = buyer not GoodDollar-verified).
+    'ALTER TABLE partner_orders ADD COLUMN account_id TEXT',
   ]) {
     try {
       await client.execute(sql)

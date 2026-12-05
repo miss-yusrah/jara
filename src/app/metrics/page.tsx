@@ -117,7 +117,8 @@ export default async function MetricsPage() {
       <section className="mx-auto mt-10 grid max-w-6xl gap-3 px-4 sm:px-6 lg:grid-cols-3">
         <Card title="Users" icon="chat">
           <Row k="Sign-ups" v={fmt(m.users.total)} />
-          <Row k="Connected GoodDollar wallet" v={fmt(m.users.goodDollar)} />
+          <Row k="Verified GoodDollar wallet" v={fmt(m.users.goodDollar)} />
+          <Row k="Joined by buying through a partner app" v={fmt(m.users.viaPartners)} />
           <Row k="New in the last 7 days" v={fmt(m.users.newThisWeek)} />
           <Row k="People who claimed G$" v={fmt(m.claims.people)} />
         </Card>

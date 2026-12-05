@@ -31,7 +31,7 @@ test('public metrics count completed activity only, by kind, and never expose pe
   await act(b, 'topup', { ngn: 5000 })
 
   const m = await publicMetrics()
-  assert.deepEqual(m.users, { total: 2, goodDollar: 1, newThisWeek: 2 })
+  assert.deepEqual(m.users, { total: 2, goodDollar: 1, viaPartners: 0, newThisWeek: 2 })
   assert.deepEqual(m.claims, { count: 3, gd: 180, people: 2, thisWeek: 2 })
   assert.deepEqual(m.airtime, { count: 1, gd: 200, ngn: 300, people: 1 })
   assert.deepEqual(m.data, { count: 1, gd: 400, ngn: 600, people: 1 })
