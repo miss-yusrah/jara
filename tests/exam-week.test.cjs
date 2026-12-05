@@ -162,6 +162,11 @@ test('the leaderboard needs 3 verified members, and the top squads are paid once
   await week.recordExamResult(a.id, await paper(a, 50), 5, 5)
   // Two verified: not on the board yet.
   assert.ok(!(await week.examWeekState(a)).leaderboard.some((s) => s.name === 'Squad Verified'))
+  // A second Jara account on Amaka's wallet doesn't count as another verified member.
+  const twin = await person({ verified: false, name: 'Amaka Twin' })
+  await users.updateUser(twin.id, { connected: true, rootAddress: rootOf(a.id) })
+  await week.joinSquad(twin, code)
+  assert.ok(!(await week.examWeekState(a)).leaderboard.some((s) => s.name === 'Squad Verified'))
   await week.joinSquad(c, code)
   const live = await week.examWeekState(a)
   const row = live.leaderboard.find((s) => s.name === 'Squad Verified')
@@ -172,8 +177,12 @@ test('the leaderboard needs 3 verified members, and the top squads are paid once
   const before = await creditGd(b)
   const ended = Date.parse(new Date(Number(process.env.EXAM_WEEK_END_AT) + 1000).toISOString())
   const paid = await week.finalizeExamWeek(ended)
-  assert.ok(paid >= 4)
+  // The three verified identities are paid; the unverified account and a second account on Amaka's
+  // wallet get nothing.
+  assert.equal(paid, 3)
   assert.equal(await creditGd(b) - before, week.PRIZES_GD[row.rank - 1])
+  assert.equal(await creditGd(u), 0)
+  assert.equal(await creditGd(twin), 0)
   assert.equal(await week.finalizeExamWeek(ended), 0, 'never pays twice')
 })
 

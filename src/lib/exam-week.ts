@@ -211,7 +211,7 @@ export async function examResultFor(runId: number): Promise<ExamWeekResult | nul
 
 // ---- leaderboard ----
 
-interface MemberRow { userId: string; name: string; verified: boolean; points: number; papers: number; practisedToday: boolean }
+interface MemberRow { userId: string; name: string; verified: boolean; root: string | null; points: number; papers: number; practisedToday: boolean }
 interface SquadRow { id: string; code: string; name: string; members: MemberRow[]; points: number; verified: number; eligible: boolean }
 
 async function allSquads(eventId: string, now = Date.now()): Promise<SquadRow[]> {
@@ -231,12 +231,14 @@ async function allSquads(eventId: string, now = Date.now()): Promise<SquadRow[]>
         userId: String(m.user_id),
         name: ((m.name as string) || 'Student').split(' ')[0],
         verified: Number(m.connected) === 1 && Boolean(m.root_address),
+        root: m.root_address ? String(m.root_address).toLowerCase() : null,
         points: sc ? Number(sc.points) + DAY_BONUS * Number(sc.days) : 0,
         papers: sc ? Number(sc.papers) : 0,
         practisedToday: sc ? Number(sc.today) === 1 : false,
       }
     })
-    const verified = list.filter((m) => m.verified).length
+    // One GoodDollar identity counts once, even if it is behind several Jara accounts in the squad.
+    const verified = new Set(list.filter((m) => m.verified).map((m) => m.root)).size
     return { id: String(s.id), code: String(s.code), name: String(s.name), members: list, points: list.reduce((n, m) => n + m.points, 0), verified, eligible: verified >= MIN_VERIFIED }
   })
 }
@@ -261,7 +263,11 @@ export async function finalizeExamWeek(now = Date.now()): Promise<number> {
   await atomic(async (tx) => {
     for (const [i, squad] of top.entries()) {
       if (squad.points <= 0) continue
+      // One prize per GoodDollar identity: a second Jara account on the same wallet gets nothing extra.
+      const roots = new Set<string>()
       for (const m of squad.members) {
+        if (!m.verified || !m.root || roots.has(m.root)) continue
+        roots.add(m.root)
         if (await addCredit(tx, { id: `${cfg.eventId}:prize:${m.userId}`, userId: m.userId, amountWei: parseEther(String(PRIZES_GD[i])), reason: `Exam Week prize: ${squad.name}, #${i + 1}` })) paid++
       }
     }
