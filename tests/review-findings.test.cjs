@@ -272,6 +272,8 @@ test('J-01: a purchase already charged when the mode changes is refunded, never 
 async function referred(referrer, root, name) {
   const account = await users.createUser({ name, referredBy: referrer.id })
   await users.updateUser(account.id, { connected: true, rootAddress: root })
+  // An active friend (referral-active.ts): one paid purchase in Jara.
+  await run("INSERT INTO activity (user_id, type, jar, amount_wei, status, title, created_at) VALUES (?, 'ai', 'ai', '50000000000000000000', 'done', 'Quick practice', ?)", [account.id, Date.now()])
   return users.getUserById(account.id)
 }
 const referralGd = async (user) => Number((await run("SELECT COALESCE(SUM(amount_gd), 0) AS n FROM rewards_paid WHERE user_id = ? AND reward_key LIKE 'referral-%'", [user.id])).rows[0].n)

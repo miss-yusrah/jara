@@ -1,8 +1,9 @@
 import { AI_TOOLS, runPaidJob } from './ai-tools'
 import { atomic, run } from './db'
 import { generateExamPaper } from './exam-generator'
-import { readExamPaper, scoreExam, validateExamAnswers, type ExamSession } from './exam-paper'
+import { EXAM_SIZES, readExamPaper, scoreExam, validateExamAnswers, type ExamSession, type ExamSize } from './exam-paper'
 import type { User } from './users'
+import { examResultFor, recordExamResult } from './exam-week'
 
 export class ExamError extends Error {
   constructor(message: string, public status = 400, public terminal = false) { super(message) }
@@ -14,15 +15,17 @@ export async function examRunId(userId: string, output: string): Promise<number>
   return Number(r.rows[0].id)
 }
 
-export async function createExam(user: User, topic: string, requestId: string) {
+export async function createExam(user: User, topic: string, requestId: string, size: ExamSize = 'full') {
   const input = topic.trim().slice(0, 1000)
   if (input.length < 3) throw new ExamError('Tell us the exam and subject you want to practise.')
+  const paper = EXAM_SIZES[size]
+  const priceGd = size === 'full' ? AI_TOOLS.exam.priceGd : paper.priceGd
   const result = await runPaidJob(user, {
-    requestId, tool: 'exam', title: `Exam practice: ${input.slice(0, 60)}`, input,
-    priceGd: AI_TOOLS.exam.priceGd, produce: () => generateExamPaper(input),
+    requestId, tool: 'exam', title: `${size === 'quick' ? 'Quick practice' : 'Exam practice'}: ${input.slice(0, 60)}`, input,
+    priceGd, produce: () => generateExamPaper(input, paper.questions),
   })
   if (!result.ok) {
-    const message = result.reason === 'funds' ? 'Your AI jar needs G$ 200 for a new practice session.'
+    const message = result.reason === 'funds' ? `Your AI jar needs G$ ${priceGd} for this practice.`
       : result.reason === 'payment' ? 'Your payment is awaiting confirmation. Retry this same request to open the saved practice.'
       : result.reason === 'failed' ? 'Payment failed without transferring G$. Start a new request to try again.'
       : 'A complete practice paper could not be prepared. No payment was started. Try again.'
@@ -51,6 +54,7 @@ export async function getExamSession(userId: string, id: number): Promise<ExamSe
     answers, currentQuestion: Number(attempt?.current_question ?? 0), revision: Number(attempt?.revision ?? 0), submitted,
     score: submitted ? scoreExam(paper, answers) : null,
     review: submitted ? paper.questions : null,
+    examWeek: submitted ? await examResultFor(id) : null,
   }
 }
 
@@ -74,6 +78,8 @@ export async function saveExamSession(userId: string, id: number, input: { answe
     if (saved.submitted_at && !restart) throw new ExamError('This practice is already finished. Choose Try again to retake it.', 409)
     await tx.execute({ sql: 'UPDATE exam_attempts SET answers = ?, current_question = ?, submitted_at = ?, revision = revision + 1 WHERE run_id = ? AND user_id = ?', args: [JSON.stringify(answers), Number(current), submit ? Date.now() : null, id, userId] })
   })
+  // Exam Week scores a paper's first finish only (later retakes are ignored there). Never blocks the result.
+  if (submit) await recordExamResult(userId, id, scoreExam(paper, answers), paper.questions.length).catch((err) => console.warn('[exam-week] score failed', id, err instanceof Error ? err.message : err))
   return getExamSession(userId, id)
 }
 

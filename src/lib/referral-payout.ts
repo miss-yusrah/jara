@@ -5,6 +5,7 @@ import { atomic, run } from './db'
 import { serverConfig } from './env'
 import { ngnPerGd } from './price'
 import { type User } from './users'
+import { ACTIVE_CLAIM_DAYS, waitingFriends } from './referral-active'
 
 // Referral milestones, paid automatically.
 //
@@ -59,8 +60,7 @@ async function rows(userId: string): Promise<PayoutRow[]> {
 /** What the Rewards screen shows. Reads only (plus today's G$ price). */
 export async function referralRewardState(user: User) {
   const cfg = milestoneConfig()
-  const friends = await verifiedFriends(user.id)
-  const list = await rows(user.id)
+  const [friends, list, waiting] = await Promise.all([verifiedFriends(user.id), rows(user.id), waitingFriends(user.id)])
   const view = (r: PayoutRow) => ({
     milestone: Number(r.milestone),
     friends: Number(r.milestone) * cfg.friends,
@@ -76,6 +76,9 @@ export async function referralRewardState(user: User) {
     /** Today's G$ for the next reward (null if the price is unavailable). */
     rewardGd: cfg.enabled ? await rewardGdFor(cfg.ngn).catch(() => null) : null,
     verifiedFriends: friends,
+    /** Verified friends who count once they're active: self-claimed on enough days, or paid for something. */
+    waiting,
+    activeClaimDays: ACTIVE_CLAIM_DAYS,
     /** Friends counted toward the next reward. */
     towardNext: friends % cfg.friends,
     /** Rewards on their way to the wallet right now. */

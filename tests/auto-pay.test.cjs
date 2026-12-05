@@ -31,10 +31,11 @@ const count = async (user) => Number((await run("SELECT COUNT(*) AS n FROM activ
 
 test('external funds are allocated and paid by the lightweight sweep, without claims or AI jobs', async () => {
   const user = await fixture(0)
-  await chain.mockDeposit(user.agentAddress, amount(100))
+  // New G$ is split half airtime, half AI, so G$ 200 puts G$ 100 in airtime.
+  await chain.mockDeposit(user.agentAddress, amount(200))
   const results = await runAutoPayForAll()
   assert.equal(results.find((r) => r.userId === user.id).payments, 1)
-  assert.equal(await chain.gdBalance(user.agentAddress), 0n)
+  assert.equal(await chain.gdBalance(user.agentAddress), amount(100))
   assert.equal((await run("SELECT COUNT(*) AS n FROM activity WHERE user_id = ? AND type IN ('claim', 'ai')", [user.id])).rows[0].n, 0)
 })
 
@@ -103,7 +104,7 @@ test('a pending purchase across midnight resumes its saved reference, despite ch
 })
 
 test('an uncertain charge recovers once even after its jar has been debited', async () => {
-  const user = await fixture(100)
+  const user = await fixture(200)
   const transfer = chain.transferFromAgent
   const { TransferPendingError } = require('../src/lib/chain-outbox.ts')
   chain.transferFromAgent = async (...args) => { await transfer(...args); throw new TransferPendingError() }
@@ -111,15 +112,15 @@ test('an uncertain charge recovers once even after its jar has been debited', as
   finally { chain.transferFromAgent = transfer }
   assert.equal((await checkAutoPay(user))[0].result.ok, true)
   assert.equal(await count(user), 1)
-  assert.equal(await chain.gdBalance(user.agentAddress), 0n)
+  assert.equal(await chain.gdBalance(user.agentAddress), amount(100))
 })
 
 test('failed and refunded purchases are not retried on every minute tick', async () => {
-  const user = await fixture(100, { details: { phone: '08000000000', network: 'mtn' } })
+  const user = await fixture(200, { details: { phone: '08000000000', network: 'mtn' } })
   assert.equal((await checkAutoPay(user))[0].result.ok, false)
   assert.deepEqual(await checkAutoPay(user), [])
   assert.equal(await count(user), 1)
-  assert.equal(await chain.gdBalance(user.agentAddress), amount(100))
+  assert.equal(await chain.gdBalance(user.agentAddress), amount(200))
 })
 
 test('legacy daily identities suppress a second attempt after deployment', async () => {
@@ -168,7 +169,7 @@ test('deposit and budget-move routes schedule payment after their response', asy
     const user = await fixture(0)
     session.requireUser = async () => user
     const deposit = require('../src/app/api/demo/deposit/route.ts').POST
-    const response = await deposit(new Request('http://localhost/api/demo/deposit', { method: 'POST', body: JSON.stringify({ gd: 100 }) }))
+    const response = await deposit(new Request('http://localhost/api/demo/deposit', { method: 'POST', body: JSON.stringify({ gd: 200 }) }))
     assert.equal(response.status, 200)
     assert.equal(await count(user), 0)
     assert.equal(queued.shift(), user.id)

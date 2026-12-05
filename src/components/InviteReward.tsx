@@ -3,7 +3,7 @@
 import { Icon } from './Icon'
 import { GoodCashCashOut, goodCashConfigured } from './GoodCash'
 
-// Referral milestones on the Rewards tab. Every 10 verified friends, Jara automatically sends G$
+// Referral milestones on the Rewards tab. Every 10 active friends (referral-active.ts), Jara automatically sends G$
 // worth ₦5,000 to the person's own wallet; nothing to claim. This shows how many friends they have
 // invited, how far they are from the next 10, and, once a reward has landed, what they can do with
 // it: cash it out to their bank with GoodCash, or spend it in Jara.
@@ -15,6 +15,8 @@ export type InviteRewardState = {
   rewardNgn: number
   rewardGd: number | null
   verifiedFriends: number
+  waiting?: { name: string; selfClaimDays: number }[]
+  activeClaimDays?: number
   towardNext: number
   sending: Paid[]
   sent: Paid[]
@@ -44,6 +46,8 @@ export function InviteReward({ reward, name, userId, wallet, flash, onPay }: {
   const sending = reward.sending[0]
   const first = name?.split(' ')[0]
   const totalPaid = reward.sent.length + reward.earlier
+  const waiting = reward.waiting ?? []
+  const days = reward.activeClaimDays ?? 3
 
   return (
     <>
@@ -78,15 +82,32 @@ export function InviteReward({ reward, name, userId, wallet, flash, onPay }: {
 
       <div className="mt-4 rounded-2xl bg-[#f4f5ef] p-5">
         <div className="flex items-baseline justify-between gap-2">
-          <p className="font-bold">{invited > 0 ? `You’ve invited ${invited} verified friend${invited === 1 ? '' : 's'}` : `Invite ${goal} friends, get ${prize}`}</p>
+          <p className="font-bold">{invited > 0 ? `You’ve brought ${invited} active friend${invited === 1 ? '' : 's'}` : `Invite ${goal} friends, get ${prize}`}</p>
           <span className="shrink-0 text-sm font-bold text-forest">{invited}/{nextAt}</span>
         </div>
         <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink/10">
           <div className="h-full rounded-full bg-mandarin transition-all" style={{ width: `${Math.max((towardNext / goal) * 100, 4)}%` }} />
         </div>
         <p className="mt-2 text-xs font-semibold text-ink/55">
-          {nextAt - invited} more to reach {nextAt}, and {invited > 0 ? `your next ${prize}` : 'it'} lands in your wallet automatically. Every {goal} verified friends earns one.
+          {nextAt - invited} more to reach {nextAt}, and {invited > 0 ? `your next ${prize}` : 'it'} lands in your wallet automatically. Every {goal} active friends earns one.
         </p>
+        <p className="mt-2 text-xs text-ink/55">
+          A friend counts once they’ve verified and either claimed their G$ themselves on {days} different days or paid for anything in Jara, like a quick exam practice.
+        </p>
+        {waiting.length > 0 && (
+          <div className="mt-3 border-t border-ink/10 pt-3">
+            <p className="text-xs font-bold text-ink/60">Almost there: remind them to open Jara and tap Claim</p>
+            <ul className="mt-1.5 grid gap-1">
+              {waiting.slice(0, 8).map((f, i) => (
+                <li key={i} className="flex justify-between gap-3 text-xs">
+                  <span className="truncate font-semibold">{f.name}</span>
+                  <span className="shrink-0 text-ink/55">claimed {f.selfClaimDays} of {days} days</span>
+                </li>
+              ))}
+            </ul>
+            {waiting.length > 8 && <p className="mt-1 text-xs text-ink/50">and {waiting.length - 8} more</p>}
+          </div>
+        )}
         {totalPaid > 0 && (
           <p className="mt-2 flex items-center gap-1.5 text-xs font-bold text-forest">
             <Icon name="check" className="h-3.5 w-3.5" strokeWidth={3} />
