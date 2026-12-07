@@ -127,8 +127,8 @@ export function jarDueAt(j: Pick<Jar, 'everyDays' | 'lastPaidAt'>): number | nul
 }
 
 /**
- * Reconcile jars with the on-chain balance. All new G$ (claims, deposits) goes
- * to the airtime jar.
+ * Reconcile jars with the on-chain balance. New G$ (claims, deposits) is split in
+ * half between the airtime jar and the AI jar.
  * Returns the amount of new G$ that was allocated.
  */
 export async function syncJars(user: User): Promise<bigint> {
@@ -151,10 +151,16 @@ export async function syncJars(user: User): Promise<bigint> {
 
     const free = balance - allocated
     if (free === 0n) return 0n
-    // All new G$ (claims, deposits) goes straight to the airtime jar, with no
-    // cap. Light, data and AI are only filled when the person moves G$ there.
+    // New G$ (claims, deposits) is split in half between the airtime jar and the AI jar, with
+    // no cap, so a new user can buy airtime or a quick exam practice from their first claim.
+    // Light and data are only filled when the person moves G$ there.
     const airtime = jars.find((j) => j.kind === 'airtime')!
-    await run('UPDATE jars SET balance_wei = ? WHERE user_id = ? AND kind = ?', [String(airtime.balanceWei + free), user.id, 'airtime'])
+    const ai = jars.find((j) => j.kind === 'ai')!
+    const toAi = free / 2n
+    await atomic(async (tx) => {
+      await tx.execute({ sql: 'UPDATE jars SET balance_wei = ? WHERE user_id = ? AND kind = ?', args: [String(ai.balanceWei + toAi), user.id, 'ai'] })
+      await tx.execute({ sql: 'UPDATE jars SET balance_wei = ? WHERE user_id = ? AND kind = ?', args: [String(airtime.balanceWei + free - toAi), user.id, 'airtime'] })
+    })
     const given = free
     return given
   })

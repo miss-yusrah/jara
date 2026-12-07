@@ -1,5 +1,13 @@
 // Shared, browser-safe exam format. Generation and scoring are validated on the server.
 export const EXAM_QUESTION_COUNT = 20
+/** Paper sizes. The quick paper fits a new user's first daily claim, at the same price per question. */
+export const EXAM_SIZES = {
+  quick: { questions: 5, priceGd: 50, label: 'Quick practice' },
+  full: { questions: EXAM_QUESTION_COUNT, priceGd: 200, label: 'Full practice' },
+} as const
+export type ExamSize = keyof typeof EXAM_SIZES
+export const isExamSize = (v: unknown): v is ExamSize => v === 'quick' || v === 'full'
+const PAPER_COUNTS: number[] = Object.values(EXAM_SIZES).map((x) => x.questions)
 export const EXAM_OPTIONS = ['WAEC', 'NECO', 'JAMB', 'Post-UTME', 'NABTEB', 'University exams'] as const
 
 export interface ExamQuestion {
@@ -28,6 +36,8 @@ export interface ExamSession {
   submitted: boolean
   score: number | null
   review: ExamQuestion[] | null
+  /** Exam Week points and cashback for this paper's first finish, when it counted. */
+  examWeek?: { points: number; cashbackGd: number } | null
 }
 
 const object = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -54,7 +64,8 @@ export function readExamPaper(output: string): ExamPaper | null {
   try {
     const p: unknown = JSON.parse(output)
     if (!object(p) || p.kind !== 'exam-practice' || p.version !== 1 || !text(p.title, 200)) return null
-    return { kind: 'exam-practice', version: 1, title: p.title, questions: validateQuestions(p.questions, EXAM_QUESTION_COUNT) }
+    const count = Array.isArray(p.questions) && PAPER_COUNTS.includes(p.questions.length) ? p.questions.length : EXAM_QUESTION_COUNT
+    return { kind: 'exam-practice', version: 1, title: p.title, questions: validateQuestions(p.questions, count) }
   } catch { return null }
 }
 

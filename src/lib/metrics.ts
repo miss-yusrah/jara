@@ -24,7 +24,8 @@ async function compute() {
 
   const [users, claims, bills, cash, rewards, referral, days, moved] = await Promise.all([
     one(`SELECT COUNT(*) AS total,
-           SUM(CASE WHEN connected = 1 THEN 1 ELSE 0 END) AS gd,
+           SUM(CASE WHEN connected = 1 OR (joined_via IS NOT NULL AND root_address IS NOT NULL) THEN 1 ELSE 0 END) AS gd,
+           SUM(CASE WHEN joined_via IS NOT NULL THEN 1 ELSE 0 END) AS partner,
            SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS week
          FROM users`, [weekAgo]),
     one(`SELECT COUNT(*) AS n, COALESCE(SUM(CAST(amount_wei AS REAL)), 0) AS wei, COUNT(DISTINCT user_id) AS people,
@@ -76,7 +77,7 @@ async function compute() {
 
   return {
     updatedAt: now,
-    users: { total: n(users.total), goodDollar: n(users.gd), newThisWeek: n(users.week) },
+    users: { total: n(users.total), goodDollar: n(users.gd), viaPartners: n(users.partner), newThisWeek: n(users.week) },
     claims: { count: n(claims.n), gd: gdOf(claims.wei), people: n(claims.people), thisWeek: n(claims.week) },
     airtime: bill('airtime'),
     data: bill('data'),

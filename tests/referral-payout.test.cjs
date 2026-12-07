@@ -22,6 +22,8 @@ async function person(referredBy) {
   const user = await users.createUser()
   await users.updateUser(user.id, { connected: true, name: 'Ada Okafor', rootAddress: rootOf(user.id), ...(referredBy ? { referredBy } : {}) })
   if (referredBy) await run('UPDATE users SET referred_by = ? WHERE id = ?', [referredBy, user.id])
+  // An active friend (referral-active.ts): one paid purchase in Jara.
+  if (referredBy) await run("INSERT INTO activity (user_id, type, jar, amount_wei, status, title, created_at) VALUES (?, 'ai', 'ai', '50000000000000000000', 'done', 'Quick practice', ?)", [user.id, Date.now()])
   return users.getUserById(user.id)
 }
 /** Verified friends, as the daily reward run records them (one per GoodDollar identity). */

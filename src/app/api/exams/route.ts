@@ -6,7 +6,9 @@ import { requestKey } from '@/lib/money-request'
 import { clientIp, rateLimit } from '@/lib/ratelimit'
 import { snapshot } from '@/lib/jars'
 import { AI_TOOLS } from '@/lib/ai-tools'
-import { EXAM_OPTIONS, EXAM_QUESTION_COUNT } from '@/lib/exam-paper'
+import { EXAM_OPTIONS, EXAM_QUESTION_COUNT, EXAM_SIZES, isExamSize } from '@/lib/exam-paper'
+import { ensureRefCode } from '@/lib/users'
+import { serverConfig } from '@/lib/env'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 180
@@ -14,8 +16,18 @@ export const maxDuration = 180
 async function get() {
   const user = await requireUser()
   if (user instanceof NextResponse) return user
-  const [sessions, snap] = await Promise.all([listExamSessions(user.id), snapshot(user)])
-  return NextResponse.json({ sessions, connected: user.connected, balanceGd: snap.jars.find((j) => j.kind === 'ai')?.balanceGd ?? 0, priceGd: AI_TOOLS.exam.priceGd, questionCount: EXAM_QUESTION_COUNT, exams: EXAM_OPTIONS })
+  const [sessions, snap, ref] = await Promise.all([listExamSessions(user.id), snapshot(user), ensureRefCode(user)])
+  // Other jars with G$ in them, largest first, so a new user can move some into the AI jar in one tap.
+  const movable = [
+    ...(snap.freeGd > 0 ? [{ kind: 'free', label: 'Unassigned', balanceGd: snap.freeGd }] : []),
+    ...snap.jars.filter((j) => j.kind !== 'ai' && j.balanceGd > 0).map((j) => ({ kind: j.kind as string, label: j.label, balanceGd: j.balanceGd })),
+  ].sort((a, b) => b.balanceGd - a.balanceGd)
+  return NextResponse.json({
+    sessions, connected: user.connected, balanceGd: snap.jars.find((j) => j.kind === 'ai')?.balanceGd ?? 0, creditGd: snap.creditGd,
+    priceGd: AI_TOOLS.exam.priceGd, questionCount: EXAM_QUESTION_COUNT, exams: EXAM_OPTIONS,
+    sizes: { quick: { questions: EXAM_SIZES.quick.questions, priceGd: EXAM_SIZES.quick.priceGd }, full: { questions: EXAM_QUESTION_COUNT, priceGd: AI_TOOLS.exam.priceGd } },
+    movable, inviteLink: `${serverConfig().appUrl}/app?ref=${ref}`,
+  })
 }
 
 async function post(req: Request) {
@@ -24,12 +36,12 @@ async function post(req: Request) {
   if (!user.connected) return NextResponse.json({ error: 'Connect your GoodDollar account first.' }, { status: 400 })
   if (!rateLimit(`exam:${user.id}`, 10, 10 * 60_000) || !rateLimit(`exam-ip:${clientIp(req)}`, 30, 10 * 60_000)) return NextResponse.json({ error: 'Please wait before starting another practice.' }, { status: 429 })
   try {
-    const body = await req.json().catch(() => null) as { topic?: unknown; requestId?: unknown } | null
+    const body = await req.json().catch(() => null) as { topic?: unknown; requestId?: unknown; size?: unknown } | null
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ExamError('Invalid practice request. Please reload and try again.')
     let id: string
     try { id = requestKey(body.requestId) } catch { throw new ExamError('A request ID is required. Refresh and try again.') }
     if (typeof body.topic !== 'string' || body.topic.length > 1000) throw new ExamError('Enter an exam and subject, up to 1,000 characters.')
-    return NextResponse.json(await createExam(user, body.topic, id))
+    return NextResponse.json(await createExam(user, body.topic, id, isExamSize(body.size) ? body.size : 'full'))
   } catch (err) {
     if (err instanceof ExamError) return NextResponse.json({ error: err.message, terminal: err.terminal }, { status: err.status })
     return apiFailure(err, 'exams')

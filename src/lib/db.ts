@@ -247,6 +247,51 @@ const SCHEMA = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS credit_entries_user_idx ON credit_entries (user_id)`,
+  // Exam Week (exam-week.ts): study squads, and one scored row per practice paper's first finish.
+  `CREATE TABLE IF NOT EXISTS exam_squads (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_by TEXT NOT NULL REFERENCES users (id),
+    created_at INTEGER NOT NULL,
+    UNIQUE (event_id, code)
+  )`,
+  `CREATE TABLE IF NOT EXISTS exam_squad_members (
+    event_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users (id),
+    squad_id TEXT NOT NULL REFERENCES exam_squads (id),
+    joined_at INTEGER NOT NULL,
+    PRIMARY KEY (event_id, user_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS exam_squad_members_squad_idx ON exam_squad_members (squad_id)`,
+  `CREATE TABLE IF NOT EXISTS exam_week_scores (
+    run_id INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users (id),
+    score INTEGER NOT NULL,
+    questions INTEGER NOT NULL,
+    points INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    cashback_gd INTEGER NOT NULL DEFAULT 0,
+    submitted_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS exam_week_scores_user_idx ON exam_week_scores (event_id, user_id)`,
+  // Exam Week Telegram reminders already sent (exam-week-reminders.ts): one per person, week and kind.
+  // First self-claim reminders on Telegram (self-claim-nudges.ts): at most two per person, ever.
+  `CREATE TABLE IF NOT EXISTS self_claim_nudges (
+    user_id TEXT NOT NULL REFERENCES users (id),
+    kind TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, kind)
+  )`,
+  `CREATE TABLE IF NOT EXISTS exam_week_nudges (
+    event_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users (id),
+    kind TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    PRIMARY KEY (event_id, user_id, kind)
+  )`,
   // Winners, frozen once when the bounty closes, so a re-run pays the same people the same amount.
   `CREATE TABLE IF NOT EXISTS streak_prizes (
     event_id TEXT NOT NULL,
@@ -291,6 +336,29 @@ const SCHEMA = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS gas_drips_time_idx ON gas_drips (created_at)`,
+  // Partner airtime (src/lib/partner-airtime.ts): one row per quote; tx_hash can pay one order only.
+  `CREATE TABLE IF NOT EXISTS partner_orders (
+    id TEXT PRIMARY KEY,
+    partner TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    network TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    amount_ngn INTEGER NOT NULL,
+    quote_wei TEXT NOT NULL,
+    payer TEXT NOT NULL,
+    treasury TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    tx_hash TEXT UNIQUE,
+    provider TEXT,
+    reference TEXT,
+    outcome TEXT,
+    refund_hash TEXT,
+    message TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS partner_orders_status_idx ON partner_orders (status, created_at)`,
 ]
 
 const globalForDb = globalThis as typeof globalThis & { __jaraDb?: Promise<Client> }
@@ -338,6 +406,10 @@ async function connect(): Promise<Client> {
     "ALTER TABLE payments ADD COLUMN credit_wei TEXT NOT NULL DEFAULT '0'",
     'CREATE UNIQUE INDEX IF NOT EXISTS activity_operation_idx ON activity(operation_id)',
     'CREATE INDEX IF NOT EXISTS streak_runs_open_idx ON streak_runs (event_id, finished_at, paid_at)',
+    // Accounts opened by a purchase through a partner app (e.g. 'goodbuild'), not a Jara sign-up.
+    'ALTER TABLE users ADD COLUMN joined_via TEXT',
+    // The Jara account a delivered partner order was recorded on ('' = buyer not GoodDollar-verified).
+    'ALTER TABLE partner_orders ADD COLUMN account_id TEXT',
   ]) {
     try {
       await client.execute(sql)

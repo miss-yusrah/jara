@@ -5,6 +5,7 @@ import { requireUser } from '@/lib/session'
 import { confirmSelfClaim, prepareSelfClaim, SelfClaimError, selfClaimState } from '@/lib/self-claim'
 import { getUserById } from '@/lib/users'
 import { apiFailure } from '@/lib/api-error'
+import { collectRewards } from '@/lib/rewards'
 import { userState } from '../../_shared'
 
 export const dynamic = 'force-dynamic'
@@ -33,7 +34,11 @@ export async function POST(req: NextRequest) {
     if (body?.action === 'prepare') return NextResponse.json(await prepareSelfClaim(user))
     if (body?.action === 'confirm' && typeof body.hash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.hash)) {
       const result = await confirmSelfClaim(user, body.hash as `0x${string}`)
-      return NextResponse.json({ ...result, state: await userState((await getUserById(user.id))!) })
+      // Pay the first self-claim bonus now rather than at the next daily run. If the treasury is busy,
+      // the daily run collects it instead.
+      const found = await collectRewards((await getUserById(user.id))!).catch((err) => { console.warn('[self-claim] bonus deferred', user.id, err instanceof Error ? err.message : 'error'); return [] })
+      const bonusGd = found.find((r) => r.title === 'First claim from your own wallet')?.amountGd ?? 0
+      return NextResponse.json({ ...result, bonusGd, state: await userState((await getUserById(user.id))!) })
     }
     return NextResponse.json({ error: 'Send { action: "prepare" } or { action: "confirm", hash }' }, { status: 400 })
   } catch (err) {

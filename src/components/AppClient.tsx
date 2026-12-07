@@ -18,6 +18,7 @@ import { GoodCashCard } from './GoodCash'
 import { InviteReward, type InviteRewardState } from './InviteReward'
 import { DashboardNav, dashboardView, type DashboardView } from './DashboardNav'
 import { StreakBanner, type StreakBannerState } from './StreakBanner'
+import { ExamWeekBanner } from './ExamWeekBanner'
 import { DailyChallenge } from './DailyChallenge'
 import { FlowVote } from './FlowVote'
 import { fvReturn } from '@/lib/fv-return'
@@ -899,6 +900,7 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
         <div hidden={tab !== 'overview'}>
           <div className="overview-grid">
             <div className="grid min-w-0 content-start gap-6">
+              <ExamWeekBanner />
               <StreakBanner streak={state.campusStreak} />
               {!mock && state.user.claimerActive && <SelfClaimCard rootAddress={state.user.rootAddress} onClaimed={async (text) => { flash(text); try { setState(await api<State>('/api/session')) } catch { /* the next refresh catches up */ } }} />}
               <BalanceBar state={state} onProfile={onProfile} onPay={state.config.billsLive ? () => setPaying(true) : undefined} />
@@ -2108,7 +2110,7 @@ function RewardsCard({ state, flash, onPay }: { state: State; flash: (t: string)
       </ul>
       <button
         onClick={() => {
-          navigator.clipboard?.writeText(user.inviteLink).then(() => flash('Invite link copied — G$ 100 for each new verified friend who joins'), () => flash(user.inviteLink))
+          navigator.clipboard?.writeText(user.inviteLink).then(() => flash('Invite link copied — G$ 100 for each friend who joins, verifies and uses Jara'), () => flash(user.inviteLink))
         }}
         className="mt-4 w-full rounded-2xl bg-cream py-3 text-sm font-bold ring-1 ring-ink/10 hover:ring-ink/30"
       >

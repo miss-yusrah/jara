@@ -8,6 +8,8 @@ import { type User } from './users'
 import { rewardDestination } from './claimers'
 import { milestoneConfig, payReferralMilestones } from './referral-payout'
 import { getUserById } from './users'
+import { friendActivity } from './referral-active'
+import { FIRST_SELF_CLAIM_BONUS_GD, firstSelfClaimBonusPaid, hasSelfClaimed } from './self-claim'
 
 // G$ rewards the agent finds and collects for the user. Each reward is keyed so
 // it pays once (or once per period). Paid from the Jara treasury.
@@ -51,6 +53,13 @@ export const REWARD_RULES: RewardRule[] = [
     eligible: async (u) => (await count(`SELECT COUNT(*) AS n FROM activity WHERE user_id = ? AND type = 'claim' AND created_at > ?`, [u.id, Date.now() - WEEK])) >= 5,
   },
   {
+    // Once per GoodDollar identity: their first claim sent from their own wallet (self-claim.ts).
+    key: () => 'first-self-claim',
+    title: 'First claim from your own wallet',
+    amountGd: FIRST_SELF_CLAIM_BONUS_GD,
+    eligible: async (u) => (await hasSelfClaimed(u.id)) && !(await firstSelfClaimBonusPaid(u)),
+  },
+  {
     key: () => 'first-ai',
     title: 'First AI helper paid with G$',
     amountGd: REWARD_GD,
@@ -73,7 +82,7 @@ async function identityIsVerified(agentAddress: string, root: string): Promise<b
 }
 
 /**
- * Referral: the referrer earns once per verified GoodDollar identity they bring in,
+ * Referral: the referrer earns once per verified, active GoodDollar identity they bring in,
  * never once per Jara account. `referral_identities` holds one row per identity for
  * the whole app, so several accounts linked to the same person (or the same person
  * arriving through several referral links) pay out a single time.
@@ -99,6 +108,8 @@ async function referralRewards(user: User, paid: Set<string>): Promise<{ key: st
       // Already counted: for another referrer, or for this one under the older per-account key.
       if (counted.referrer_id !== user.id || paid.has(`referral-${counted.referred_user_id}`)) continue
     } else {
+      // Only real, returning friends count from here on (referral-active.ts).
+      if (!(await friendActivity(String(x.id))).active) continue
       if (!(await identityIsVerified(String(x.agent_address), root))) continue
       const claimed = await run('INSERT OR IGNORE INTO referral_identities (root_address, referrer_id, referred_user_id, created_at) VALUES (?, ?, ?, ?)', [root, user.id, String(x.id), Date.now()])
       if (!claimed.rowsAffected) continue // another referrer counted this identity first
@@ -214,8 +225,9 @@ export async function rewardProgress(user: User) {
     items: [
       { title: 'Weekly saver', detail: `${Math.min(claimsThisWeek, 5)}/5 claim days`, amountGd: REWARD_GD, done: paid.has(`weekly-saver-${isoWeek()}`), progress: Math.min(claimsThisWeek, 5) / 5 },
       { title: 'First bill with G$', detail: 'Pay any bill', amountGd: REWARD_GD, done: paid.has('first-bill'), progress: paid.has('first-bill') ? 1 : 0 },
+      { title: 'Claim from your own wallet', detail: 'Tap Claim on your dashboard once; Jara covers the fee', amountGd: FIRST_SELF_CLAIM_BONUS_GD, done: paid.has('first-self-claim'), progress: paid.has('first-self-claim') ? 1 : 0 },
       { title: 'First AI helper', detail: 'Use any AI helper', amountGd: REWARD_GD, done: paid.has('first-ai'), progress: paid.has('first-ai') ? 1 : 0 },
-      { title: 'Invite a friend', detail: 'Per verified friend, within the referral campaign budget', amountGd: REFERRAL_REWARD_GD, done: false, progress: 0 },
+      { title: 'Invite a friend', detail: 'Per active friend: verified, then 3 claim days or any purchase', amountGd: REFERRAL_REWARD_GD, done: false, progress: 0 },
     ],
   }
 }
