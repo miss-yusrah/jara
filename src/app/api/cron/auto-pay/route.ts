@@ -5,6 +5,7 @@ import { settlePendingBills } from '@/lib/bills'
 import { serverConfig } from '@/lib/env'
 import { finalizeExamWeek } from '@/lib/exam-week'
 import { sendExamWeekReminders } from '@/lib/exam-week-reminders'
+import { sendSelfClaimNudges } from '@/lib/self-claim-nudges'
 import { MoneyBusyError } from '@/lib/money-lock'
 import { settlePartnerOrders } from '@/lib/partner-airtime'
 import { payDueReferralMilestones } from '@/lib/rewards'
@@ -36,7 +37,9 @@ export async function POST(req: Request) {
     // Last week's Exam Week prizes, even if nobody opens the Exam Week screen (idempotent per person).
     const examWeekPrizes = await finalizeExamWeek().catch((err) => { console.warn('[exam-week] prizes will retry', err instanceof Error ? err.message : 'error'); return 0 })
     const examWeekReminders = await sendExamWeekReminders().catch((err) => { console.warn('[exam-week] reminders will retry', err instanceof Error ? err.message : 'error'); return 0 })
-    return NextResponse.json({ ran: results.length, results, bills, partnerOrders, referralMilestones, streakPrizes, streakEarnings, examWeekPrizes, examWeekReminders })
+    // Reminders to claim from your own wallet once (it counts them as active users with GoodDollar).
+    const selfClaimNudges = await sendSelfClaimNudges().catch((err) => { console.warn('[self-claim] reminders will retry', err instanceof Error ? err.message : 'error'); return 0 })
+    return NextResponse.json({ ran: results.length, results, bills, partnerOrders, referralMilestones, streakPrizes, streakEarnings, examWeekPrizes, examWeekReminders, selfClaimNudges })
   } catch (err) {
     if (err instanceof MoneyBusyError) return NextResponse.json({ skipped: 'A check is already running' })
     console.warn('[auto-pay] sweep failed')

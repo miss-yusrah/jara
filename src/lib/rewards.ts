@@ -9,6 +9,7 @@ import { rewardDestination } from './claimers'
 import { milestoneConfig, payReferralMilestones } from './referral-payout'
 import { getUserById } from './users'
 import { friendActivity } from './referral-active'
+import { FIRST_SELF_CLAIM_BONUS_GD, firstSelfClaimBonusPaid, hasSelfClaimed } from './self-claim'
 
 // G$ rewards the agent finds and collects for the user. Each reward is keyed so
 // it pays once (or once per period). Paid from the Jara treasury.
@@ -50,6 +51,13 @@ export const REWARD_RULES: RewardRule[] = [
     title: 'Weekly saver — claimed 5 days this week',
     amountGd: REWARD_GD,
     eligible: async (u) => (await count(`SELECT COUNT(*) AS n FROM activity WHERE user_id = ? AND type = 'claim' AND created_at > ?`, [u.id, Date.now() - WEEK])) >= 5,
+  },
+  {
+    // Once per GoodDollar identity: their first claim sent from their own wallet (self-claim.ts).
+    key: () => 'first-self-claim',
+    title: 'First claim from your own wallet',
+    amountGd: FIRST_SELF_CLAIM_BONUS_GD,
+    eligible: async (u) => (await hasSelfClaimed(u.id)) && !(await firstSelfClaimBonusPaid(u)),
   },
   {
     key: () => 'first-ai',
@@ -217,6 +225,7 @@ export async function rewardProgress(user: User) {
     items: [
       { title: 'Weekly saver', detail: `${Math.min(claimsThisWeek, 5)}/5 claim days`, amountGd: REWARD_GD, done: paid.has(`weekly-saver-${isoWeek()}`), progress: Math.min(claimsThisWeek, 5) / 5 },
       { title: 'First bill with G$', detail: 'Pay any bill', amountGd: REWARD_GD, done: paid.has('first-bill'), progress: paid.has('first-bill') ? 1 : 0 },
+      { title: 'Claim from your own wallet', detail: 'Tap Claim on your dashboard once; Jara covers the fee', amountGd: FIRST_SELF_CLAIM_BONUS_GD, done: paid.has('first-self-claim'), progress: paid.has('first-self-claim') ? 1 : 0 },
       { title: 'First AI helper', detail: 'Use any AI helper', amountGd: REWARD_GD, done: paid.has('first-ai'), progress: paid.has('first-ai') ? 1 : 0 },
       { title: 'Invite a friend', detail: 'Per active friend: verified, then 3 claim days or any purchase', amountGd: REFERRAL_REWARD_GD, done: false, progress: 0 },
     ],

@@ -278,6 +278,13 @@ const SCHEMA = [
   )`,
   `CREATE INDEX IF NOT EXISTS exam_week_scores_user_idx ON exam_week_scores (event_id, user_id)`,
   // Exam Week Telegram reminders already sent (exam-week-reminders.ts): one per person, week and kind.
+  // First self-claim reminders on Telegram (self-claim-nudges.ts): at most two per person, ever.
+  `CREATE TABLE IF NOT EXISTS self_claim_nudges (
+    user_id TEXT NOT NULL REFERENCES users (id),
+    kind TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, kind)
+  )`,
   `CREATE TABLE IF NOT EXISTS exam_week_nudges (
     event_id TEXT NOT NULL,
     user_id TEXT NOT NULL REFERENCES users (id),

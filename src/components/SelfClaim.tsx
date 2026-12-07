@@ -12,7 +12,7 @@ import { Icon } from './Icon'
 
 type View =
   | { enabled: false }
-  | { enabled: true; contract: Address; claimed: boolean; availableGd: number; autoClaimAt: number; nextPeriodAt: number }
+  | { enabled: true; contract: Address; claimed: boolean; firstClaimBonusGd: number; availableGd: number; autoClaimAt: number; nextPeriodAt: number }
 
 const CLAIM_ABI = [{ type: 'function', name: 'claim', stateMutability: 'nonpayable', inputs: [], outputs: [{ type: 'uint256' }] }] as const
 const time = (ms: number) => new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' }).format(ms)
@@ -37,11 +37,11 @@ export function SelfClaimCard({ rootAddress, onClaimed }: { rootAddress: string 
 
   const confirm = useCallback(async (tx: Hex) => {
     setBusy('Confirming your claim…')
-    const result = await post<{ amountGd: number; streak: number }>({ action: 'confirm', hash: tx })
+    const result = await post<{ amountGd: number; streak: number; bonusGd?: number }>({ action: 'confirm', hash: tx })
     if (result.pending) { setError(result.message ?? 'Still confirming. Check again in a minute.'); return }
     try { localStorage.removeItem(pendingKey) } catch { /* harmless */ }
     setHash(null)
-    onClaimed(`You claimed ${gd(result.amountGd)} from your own wallet. It’s in your Airtime budget.`)
+    onClaimed(`You claimed ${gd(result.amountGd)} from your own wallet.${result.bonusGd ? ` Your ${gd(result.bonusGd)} bonus is on its way too.` : ''}`)
     await refresh()
   }, [onClaimed, pendingKey, refresh])
 
@@ -102,6 +102,11 @@ export function SelfClaimCard({ rootAddress, onClaimed }: { rootAddress: string 
                 ? `${gd(view.availableGd)} is ready. Claim it from your own wallet; Jara covers the network fee. If you don’t, Jara claims it for you after ${time(view.autoClaimAt)}.`
                 : `Nothing to claim right now. The next claim opens at ${time(view.nextPeriodAt)}.`}
           </p>
+          {open && view.firstClaimBonusGd > 0 && (
+            <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-mandarin/10 px-3 py-1 text-xs font-bold text-mandarin">
+              <Icon name="sun" className="h-3.5 w-3.5" /> First time? Get a {gd(view.firstClaimBonusGd)} bonus
+            </p>
+          )}
         </div>
         {open && (
           <button onClick={claim} disabled={Boolean(busy)} className="app-button shrink-0 bg-forest text-cream hover:bg-forest-soft disabled:opacity-60">

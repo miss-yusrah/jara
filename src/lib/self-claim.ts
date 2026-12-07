@@ -20,6 +20,26 @@ export const dailyClaimAbi = parseAbi([
   'event SelfClaimed(address indexed owner, address indexed claimer, uint256 amount)',
 ])
 
+/** One-off G$ bonus for the first claim someone makes from their own wallet (paid by rewards.ts). */
+export const FIRST_SELF_CLAIM_BONUS_GD = 100
+
+/** Self-claims are recorded with this title ("Claimed G$ … UBI from your wallet"; see confirmSelfClaim). */
+const SELF_CLAIM_TITLE = '%UBI from your wallet'
+
+/** Whether this account has ever claimed from its own wallet. */
+export async function hasSelfClaimed(userId: string): Promise<boolean> {
+  return (await run("SELECT 1 FROM activity WHERE user_id = ? AND type = 'claim' AND status = 'done' AND amount_wei != '0' AND title LIKE ? LIMIT 1", [userId, SELF_CLAIM_TITLE])).rows.length > 0
+}
+
+/** Whether this GoodDollar identity (any of its Jara accounts) already got the first self-claim bonus. */
+export async function firstSelfClaimBonusPaid(user: User): Promise<boolean> {
+  if (!user.rootAddress) return false
+  return (await run(
+    "SELECT 1 FROM rewards_paid r JOIN users u ON u.id = r.user_id WHERE r.reward_key = 'first-self-claim' AND LOWER(u.root_address) = ? LIMIT 1",
+    [user.rootAddress.toLowerCase()],
+  )).rows.length > 0
+}
+
 export class SelfClaimError extends Error {
   constructor(message: string, readonly status = 400) {
     super(message)
@@ -72,11 +92,16 @@ export async function selfClaimState(user: User) {
   if (!cfg.contract || !user.claimerActive || !user.rootAddress || !user.claimerAddress) return { enabled: false as const }
   const period = await ubiClaimPeriod()
   const claimed = await claimedThisPeriod(user, period.id)
-  const available = claimed ? 0n : await entitlement(getAddress(user.claimerAddress))
+  const [available, bonusDue] = await Promise.all([
+    claimed ? 0n : entitlement(getAddress(user.claimerAddress)),
+    hasSelfClaimed(user.id).then(async (done) => !done && !(await firstSelfClaimBonusPaid(user))),
+  ])
   return {
     enabled: true as const,
     contract: cfg.contract,
     claimed,
+    /** The one-off bonus for a first claim from their own wallet, or 0 once it's done. */
+    firstClaimBonusGd: bonusDue ? FIRST_SELF_CLAIM_BONUS_GD : 0,
     availableGd: Number(formatEther(available)),
     /** After this, Jara claims for them if they haven't. */
     autoClaimAt: period.startsAt + cfg.windowMs,
