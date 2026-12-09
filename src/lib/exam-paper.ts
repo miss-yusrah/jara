@@ -36,8 +36,6 @@ export interface ExamSession {
   submitted: boolean
   score: number | null
   review: ExamQuestion[] | null
-  /** Exam Week points and cashback for this paper's first finish, when it counted. */
-  examWeek?: { points: number; cashbackGd: number } | null
 }
 
 const object = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)

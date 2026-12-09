@@ -80,8 +80,8 @@ test('a matching payment delivers the airtime once, and the hash cannot pay twic
 
 test('wrong payer, short amount or another partner are refused and nothing is bought', async () => {
   const o = await quote()
-  await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, await pay(OTHER, o.id, BigInt(o.quoteWei))), /did not pay/)
-  await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, await pay(PAYER, o.id, BigInt(o.quoteWei) - 1n)), /did not pay/)
+  await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, await pay(OTHER, o.id, BigInt(o.quoteWei))), /did not pay.*was paid from .*quoted for/)
+  await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, await pay(PAYER, o.id, BigInt(o.quoteWei) - 1n)), /did not pay.*short of/)
   await assert.rejects(partner.confirmPartnerAirtime('someone-else', o.id, await pay(PAYER, o.id, BigInt(o.quoteWei))), /No such order/)
   await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, `0x${'ab'.repeat(32)}`), /not on Celo yet/)
   assert.equal(await status(o.id), 'quoted')
@@ -132,9 +132,9 @@ test('only a Paid event for this order counts: plain transfers, other orders and
   const o = await quote({ amountNgn: 50 })
   const wei = BigInt(o.quoteWei)
   // An earlier G$ transfer from this wallet to the treasury (an old bill, anything else): refused.
-  await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, await plainTransfer(PAYER, o.treasury, wei)), /did not pay/)
-  await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, await pay(PAYER, 'pa_someother', wei, { ref: partner.orderRefOf('pa_someother') })), /did not pay/)
-  await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, await pay(PAYER, o.id, wei, { contract: OTHER })), /did not pay/)
+  await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, await plainTransfer(PAYER, o.treasury, wei)), /did not pay.*no Paid event/)
+  await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, await pay(PAYER, 'pa_someother', wei, { ref: partner.orderRefOf('pa_someother') })), /did not pay.*this order's orderRef is/)
+  await assert.rejects(partner.confirmPartnerAirtime('goodbuild', o.id, await pay(PAYER, o.id, wei, { contract: OTHER })), /did not pay.*paid through .*JaraPartnerPay is/)
   assert.equal(await status(o.id), 'quoted')
   const view = partner.publicOrder(o)
   assert.equal(view.orderRef, partner.orderRefOf(o.id))

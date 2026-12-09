@@ -37,11 +37,11 @@ export function SelfClaimCard({ rootAddress, onClaimed }: { rootAddress: string 
 
   const confirm = useCallback(async (tx: Hex) => {
     setBusy('Confirming your claim…')
-    const result = await post<{ amountGd: number; streak: number; bonusGd?: number }>({ action: 'confirm', hash: tx })
+    const result = await post<{ amountGd: number; streak: number; bonusGd?: number; airtimeNgn?: number }>({ action: 'confirm', hash: tx })
     if (result.pending) { setError(result.message ?? 'Still confirming. Check again in a minute.'); return }
     try { localStorage.removeItem(pendingKey) } catch { /* harmless */ }
     setHash(null)
-    onClaimed(`You claimed ${gd(result.amountGd)} from your own wallet.${result.bonusGd ? ` Your ${gd(result.bonusGd)} bonus is on its way too.` : ''}`)
+    onClaimed(`You claimed ${gd(result.amountGd)} from your own wallet.${result.airtimeNgn ? ` 🎁 ₦${result.airtimeNgn} airtime added to your Airtime jar.` : ''}${result.bonusGd ? ` Your ${gd(result.bonusGd)} bonus is on its way too.` : ''}`)
     await refresh()
   }, [onClaimed, pendingKey, refresh])
 

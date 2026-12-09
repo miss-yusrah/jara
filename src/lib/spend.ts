@@ -17,9 +17,9 @@ import { moneyRequest } from './money-request'
 import type { JarKind } from './users'
 import { serverConfig } from './env'
 import { getUserById, type User } from './users'
-import type { Row } from '@libsql/client'
+import type { Row, Transaction } from '@libsql/client'
 import { agentKey } from './wallets'
-import { addCredit, creditWei } from './credit'
+import { addCredit, creditWei, poolsFor } from './credit'
 
 // Where Jara's G$ comes from.
 //
@@ -123,14 +123,18 @@ export async function spendGd(input: User, amount: bigint, request: { id: string
         throw new PaymentFailedError(err instanceof Error ? err.message : 'Wallet authorization failed.')
       }
     }
-    // Jara credit (from bounty prizes and rewards) is spent first. When it covers the whole purchase
-    // no tokens move (the treasury already holds it). When it covers part, the wallet pays the rest.
+    // Jara credit is spent first: airtime-campaign credit (airtime and data only), then general credit.
+    // When it covers the whole purchase no tokens move (the treasury already holds it). When it covers
+    // part, the wallet pays the rest.
+    const airtimeNow = payment || !poolsFor(request.jar).includes('airtime') ? 0n : await creditWei(user.id, undefined, 'airtime')
     const creditNow = payment ? 0n : await creditWei(user.id)
-    if (!payment && creditNow >= amount) {
+    const airtimePart = min(airtimeNow, amount)
+    const anyPart = min(creditNow, amount - airtimePart)
+    if (!payment && airtimePart + anyPart >= amount) {
       const paid = await atomic(async (tx) => {
-        if ((await creditWei(user.id, tx)) < amount) return false
-        await tx.execute({ sql: "INSERT INTO payments(id, user_id, jar, amount_wei, source, refund_address, fees_wei, status, created_at) VALUES (?, ?, ?, ?, 'credit', '', '0', 'paid', ?)", args: [request.id, user.id, request.jar, String(amount), Date.now()] })
-        await addCredit(tx, { id: `spend:${request.id}`, userId: user.id, amountWei: -amount, reason: `Paid for ${request.jar}` })
+        if ((await creditWei(user.id, tx, 'airtime')) < airtimePart || (await creditWei(user.id, tx)) < anyPart) return false
+        await tx.execute({ sql: "INSERT INTO payments(id, user_id, jar, amount_wei, source, refund_address, fees_wei, status, credit_wei, airtime_credit_wei, created_at) VALUES (?, ?, ?, ?, 'credit', '', '0', 'paid', ?, ?, ?)", args: [request.id, user.id, request.jar, String(amount), String(amount), String(airtimePart), Date.now()] })
+        await spendCredit(tx, user.id, request.id, request.jar, { airtime: airtimePart, any: anyPart }, '')
         return true
       })
       if (paid) return { hash: '' }
@@ -139,7 +143,7 @@ export async function spendGd(input: User, amount: bigint, request: { id: string
       if (await hasPendingFunds(user.id, user.rootAddress)) throw new TransferPendingError()
       const p = await spendingPower(user)
       // The part Jara credit doesn't cover; only this comes from a wallet.
-      const creditPart = min(creditNow, amount)
+      const creditPart = airtimePart + anyPart
       const walletPart = amount - creditPart
       // Never split a purchase between the agent wallet and the user's wallet.
       const owedFromWallet = user.claimerActive ? p.owedWei : pos(p.owedWei - p.agentWei)
@@ -159,11 +163,11 @@ export async function spendGd(input: User, amount: bigint, request: { id: string
         }
         // The credit part is spent with the reservation, in the same transaction.
         if (creditPart > 0n) {
-          if ((await creditWei(user.id, tx)) < creditPart) throw new Error('Your Jara credit changed. Please try again.')
-          await addCredit(tx, { id: `spend:${request.id}`, userId: user.id, amountWei: -creditPart, reason: `Paid for ${request.jar} (part)` })
+          if ((await creditWei(user.id, tx, 'airtime')) < airtimePart || (await creditWei(user.id, tx)) < anyPart) throw new Error('Your Jara credit changed. Please try again.')
+          await spendCredit(tx, user.id, request.id, request.jar, { airtime: airtimePart, any: anyPart }, ' (part)')
         }
         await tx.execute({ sql: 'UPDATE jars SET balance_wei = ? WHERE user_id = ? AND kind = ?', args: [String(pos(balance - walletPart)), user.id, request.jar] })
-        await tx.execute({ sql: 'INSERT INTO payments(id, user_id, jar, amount_wei, source, refund_address, fees_wei, credit_wei, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', args: [request.id, user.id, request.jar, String(amount), source, source === 'jar' ? user.agentAddress : user.rootAddress!, String(fees), String(creditPart), Date.now()] })
+        await tx.execute({ sql: 'INSERT INTO payments(id, user_id, jar, amount_wei, source, refund_address, fees_wei, credit_wei, airtime_credit_wei, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', args: [request.id, user.id, request.jar, String(amount), source, source === 'jar' ? user.agentAddress : user.rootAddress!, String(fees), String(creditPart), String(airtimePart), Date.now()] })
       })
       payment = (await run('SELECT * FROM payments WHERE id = ?', [request.id])).rows[0]
     }
@@ -193,6 +197,21 @@ export async function spendGd(input: User, amount: bigint, request: { id: string
   })
 }
 
+/** Spend credit from each pool, recorded once per payment and pool. */
+async function spendCredit(tx: Transaction, userId: string, id: string, jar: string, parts: { airtime: bigint; any: bigint }, note: string) {
+  if (parts.airtime > 0n) await addCredit(tx, { id: `spend-airtime:${id}`, userId, amountWei: -parts.airtime, reason: `Paid for ${jar}${note}`, pool: 'airtime' })
+  if (parts.any > 0n) await addCredit(tx, { id: `spend:${id}`, userId, amountWei: -parts.any, reason: `Paid for ${jar}${note}` })
+}
+
+/** Give a payment's credit back to the pools it came from ('release' when nothing was charged, 'refund' after). */
+async function returnCredit(tx: Transaction, payment: Record<string, unknown>, kind: 'release' | 'refund', reason: string) {
+  const creditPart = BigInt(String(payment.credit_wei ?? '0'))
+  const airtimePart = min(BigInt(String(payment.airtime_credit_wei ?? '0')), creditPart)
+  const userId = String(payment.user_id)
+  if (airtimePart > 0n) await addCredit(tx, { id: `${kind}-airtime:${payment.id}`, userId, amountWei: airtimePart, reason, pool: 'airtime' })
+  if (creditPart - airtimePart > 0n) await addCredit(tx, { id: `${kind}:${payment.id}`, userId, amountWei: creditPart - airtimePart, reason })
+}
+
 async function releaseReservation(payment: Row) {
   await atomic(async (tx) => {
     const claimed = await tx.execute({ sql: "UPDATE payments SET status = 'failed' WHERE id = ? AND status = 'reserved'", args: [payment.id] })
@@ -201,7 +220,7 @@ async function releaseReservation(payment: Row) {
     const jar = (await tx.execute({ sql: 'SELECT balance_wei FROM jars WHERE user_id = ? AND kind = ?', args: [payment.user_id, payment.jar] })).rows[0]
     await tx.execute({ sql: 'UPDATE jars SET balance_wei = ? WHERE user_id = ? AND kind = ?', args: [String(BigInt(String(jar.balance_wei)) + BigInt(String(payment.amount_wei)) - creditPart), payment.user_id, payment.jar] })
     // Nothing was charged: the credit part goes back to credit.
-    if (creditPart > 0n) await addCredit(tx, { id: `release:${payment.id}`, userId: String(payment.user_id), amountWei: creditPart, reason: `Not charged: ${payment.jar}` })
+    if (creditPart > 0n) await returnCredit(tx, payment, 'release', `Not charged: ${payment.jar}`)
   })
 }
 
@@ -216,7 +235,8 @@ export async function refundPayment(user: User, id: string): Promise<string> {
     if (p.source === 'credit') {
       await atomic(async (tx) => {
         const done = await tx.execute({ sql: "UPDATE payments SET status = 'refunded', refund_hash = '' WHERE id = ? AND status IN ('paid', 'refunding')", args: [id] })
-        if (done.rowsAffected) await addCredit(tx, { id: `refund:${id}`, userId: user.id, amountWei: BigInt(String(p.amount_wei)), reason: `Refund for ${p.jar}` })
+        // Credit payments made before pools existed have credit_wei 0: all of it was general credit.
+        if (done.rowsAffected) await returnCredit(tx, BigInt(String(p.credit_wei ?? '0')) > 0n ? p : { id: p.id, user_id: p.user_id, credit_wei: p.amount_wei }, 'refund', `Refund for ${p.jar}`)
       })
       return ''
     }
@@ -235,7 +255,7 @@ export async function refundPayment(user: User, id: string): Promise<string> {
       const jar = (await tx.execute({ sql: 'SELECT balance_wei FROM jars WHERE user_id = ? AND kind = ?', args: [user.id, p.jar] })).rows[0]
       await tx.execute({ sql: 'UPDATE jars SET balance_wei = ? WHERE user_id = ? AND kind = ?', args: [String(BigInt(String(jar.balance_wei)) + credit), user.id, p.jar] })
       await tx.execute({ sql: "UPDATE payments SET status = 'refunded', refund_hash = ? WHERE id = ?", args: [hash, id] })
-      if (creditPart > 0n) await addCredit(tx, { id: `refund:${id}`, userId: user.id, amountWei: creditPart, reason: `Refund for ${p.jar} (part)` })
+      if (creditPart > 0n) await returnCredit(tx, p, 'refund', `Refund for ${p.jar} (part)`)
     })
     return hash
   })

@@ -70,6 +70,8 @@ export interface Snapshot {
   feesOwedGd: number
   /** Jara credit (from bounty prizes): spendable in Jara on bills and AI, never withdrawable. */
   creditGd: number
+  /** Airtime-campaign credit (airtime and data only), shown in the Airtime jar. */
+  airtimeCreditGd: number
 }
 
 // Database-backed lock also covers other workers and survives process restarts.
@@ -214,7 +216,7 @@ export async function reallocateJar(user: User, from: JarKind | 'free', to: JarK
 }
 
 export async function snapshot(user: User): Promise<Snapshot> {
-  const [power, jars, rate, credit] = await Promise.all([spendingPower(user), getJars(user.id), ngnPerGd(), creditWei(user.id)])
+  const [power, jars, rate, credit, airtimeCredit] = await Promise.all([spendingPower(user), getJars(user.id), ngnPerGd(), creditWei(user.id), creditWei(user.id, undefined, 'airtime')])
   const balance = power.totalWei
   const walletWei = user.rootAddress ? power.walletWei || (await gdBalance(user.rootAddress).catch(() => null)) : null
   // Gas only matters to people still on the older setup; in wallet mode Jara fronts it.
@@ -256,6 +258,7 @@ export async function snapshot(user: User): Promise<Snapshot> {
     limitTotalGd: toGd(totalLeft > power.allowanceWei ? totalLeft : power.allowanceWei),
     feesOwedGd: toGd(power.owedWei),
     creditGd: toGd(credit),
+    airtimeCreditGd: toGd(airtimeCredit),
   }
 }
 

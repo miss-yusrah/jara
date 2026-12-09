@@ -18,9 +18,11 @@ import { GoodCashCard } from './GoodCash'
 import { InviteReward, type InviteRewardState } from './InviteReward'
 import { DashboardNav, dashboardView, type DashboardView } from './DashboardNav'
 import { StreakBanner, type StreakBannerState } from './StreakBanner'
-import { ExamWeekBanner } from './ExamWeekBanner'
 import { DailyChallenge } from './DailyChallenge'
 import { FlowVote } from './FlowVote'
+import { AirtimeCampaignCard } from './AirtimeCampaign'
+import { RevoteCard } from './RevoteCard'
+import { campaignLiveByDefault, DAILY_NGN, WELCOME_NGN } from '@/lib/airtime-campaign-dates'
 import { fvReturn } from '@/lib/fv-return'
 import { RenewVerificationButton } from './RenewVerification'
 import type { ClaimHealth } from '@/lib/claim-health'
@@ -86,7 +88,7 @@ interface State {
     scout: { on: boolean; interests: string | null; lastAt: number | null; priceGd: number }
     verification: { expiresAt: number | null; daysLeft: number | null }
   }
-  snapshot: { jars: JarView[]; totalGd: number; freeGd: number; freeNgn: number; ngnPerGd: number; walletGd: number | null; gas: { celo: number; perTxCelo: number } | null; mode: 'wallet' | 'jar'; claimedGd: number; limitLeftGd: number; limitTotalGd: number; feesOwedGd: number; creditGd?: number }
+  snapshot: { jars: JarView[]; totalGd: number; freeGd: number; freeNgn: number; ngnPerGd: number; walletGd: number | null; gas: { celo: number; perTxCelo: number } | null; mode: 'wallet' | 'jar'; claimedGd: number; limitLeftGd: number; limitTotalGd: number; feesOwedGd: number; creditGd?: number; airtimeCreditGd?: number }
   activity: Activity[]
   messages: Msg[]
   campusStreak?: StreakBannerState
@@ -137,6 +139,23 @@ async function setSpendingLimit(provider: EIP1193Provider, spender: string, gd: 
 /** A wallet request that never answers (closed modal, expired session) must not leave the button spinning. */
 function walletStep<T>(promise: Promise<T>, what: string, ms = 120_000): Promise<T> {
   return Promise.race([promise, new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`Your wallet didn’t answer while ${what}. Tap Approve to try again.`)), ms))])
+}
+
+/**
+ * The second approval of "Turn on G$": let Jara use the G$ the daily claims put in the person's own wallet.
+ * Without it Jara can see none of it, so the jars (and the dashboard) stay at G$ 0 and the quick practice
+ * can't be paid. Skipped if a limit is already set; a refusal never undoes the turn-on, it can be set later.
+ */
+async function firstSpendingLimit(provider: EIP1193Provider, next: State, status: (s: string) => void): Promise<State> {
+  if (!next.user.claimerActive || !next.config.spendingContract || next.snapshot.limitTotalGd > 0) return next
+  try {
+    status('One more approval: let Jara use your daily G$ for airtime and AI…')
+    await setSpendingLimit(provider, next.config.spendingContract, next.config.limitGd, next.user.rootAddress ?? undefined, { days: next.config.policyDays })
+    return await api<State>('/api/wallet', { action: 'refresh' })
+  } catch {
+    status('Skipped for now. You can allow it any time in Manage wallet.')
+    return next
+  }
 }
 
 async function linkClaimContract(provider: EIP1193Provider, state: State, status: (s: string) => void): Promise<State> {
@@ -481,7 +500,7 @@ function Welcome({ onStart, refCode: refFromUrl }: { onStart: (s: State, provide
         <div className="mt-7 border-t border-ink/10 pt-5">
           <p className="text-xs font-bold tracking-wider text-ink/45 uppercase">Then we’ll help you</p>
           <ol className="mt-3 grid gap-3 text-sm text-ink/65">
-            {['Verify once on GoodDollar, if you haven’t', 'Approve daily claims and a spending limit', 'Choose your budgets and optional jobs'].map((step, i) => <li key={step} className="flex items-center gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#edf2e8] text-xs font-bold text-forest">{i + 1}</span>{step}</li>)}
+            {['Verify once on GoodDollar, if you haven’t', 'Turn on G$ and vote for Jara', campaignLiveByDefault() ? `Get ₦${WELCOME_NGN} free airtime, then ₦${DAILY_NGN} every day you claim` : 'Choose your budgets and optional jobs'].map((step, i) => <li key={step} className="flex items-center gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#edf2e8] text-xs font-bold text-forest">{i + 1}</span>{step}</li>)}
           </ol>
           <p className="mt-5 text-xs leading-relaxed text-ink/50">Already started on Telegram? Open the setup link from the bot to continue with your account.</p>
         </div>
@@ -563,7 +582,7 @@ function Onboarding({ state, setState, flash, startWallet }: { state: State; set
         return
       }
       if (state.config.keylessAvailable || state.user.claimerAddress) {
-        try { setState(await linkClaimContract(provider, state, setStage)) }
+        try { setState(await firstSpendingLimit(provider, await linkClaimContract(provider, state, setStage), setStage)) }
         finally { setStage(null) }
         flash('Daily claims now go directly to your own wallet.')
         return
@@ -728,12 +747,12 @@ function Onboarding({ state, setState, flash, startWallet }: { state: State; set
         )}
       </Step>
 
-      <Step n={2} title="Let Jara claim for you" done={false} active={step === 2}>
+      <Step n={2} title="Turn on G$" done={false} active={step === 2}>
         {step === 2 && (
           <div className="grid gap-3">
             <p className="font-medium text-ink/75">
               {state.config.keylessAvailable || state.user.claimerAddress
-                ? 'Link your personal claim contract to GoodDollar. It sends every daily claim straight to your own wallet. Jara pays the claim network fee and holds no key for this contract. Spending is set up separately in your profile.'
+                ? `Approve in your wallet to turn on your free daily G$. Every claim goes straight to your own wallet, then you allow Jara to use up to G$ ${gdFmt(state.config.limitGd)} of it for airtime and AI. Jara pays the network fees, never holds your keys, and you can cancel the limit any time.`
                 : `Link Jara to your GoodDollar account and optionally allow spending up to G$ ${gdFmt(state.config.limitGd)} for bills and AI. You can withdraw claimed G$ and cancel the spending limit any time.`}
             </p>
             <div className="rounded-xl border border-dashed border-ink/15 bg-[#f7f7f2] px-4 py-3">
@@ -770,9 +789,10 @@ function Onboarding({ state, setState, flash, startWallet }: { state: State; set
               <>
                 <button
                   onClick={() => act('check', async () => {
-                    setState(state.config.keylessAvailable || state.user.claimerAddress
-                      ? await linkClaimContract(active?.provider ?? await getWalletProvider(), state, flash)
-                      : await api<State>('/api/onboard', { action: 'check' }))
+                    if (state.config.keylessAvailable || state.user.claimerAddress) {
+                      const provider = active?.provider ?? await getWalletProvider()
+                      setState(await firstSpendingLimit(provider, await linkClaimContract(provider, state, flash), flash))
+                    } else setState(await api<State>('/api/onboard', { action: 'check' }))
                   })}
                   disabled={!!busy}
                   className="app-button-secondary justify-center disabled:opacity-60"
@@ -788,8 +808,8 @@ function Onboarding({ state, setState, flash, startWallet }: { state: State; set
         )}
       </Step>
 
-      <Step n={3} title="Choose where Jara reaches you" done={false} active={false}>
-        <p className="font-medium text-ink/60">Right after connecting: keep everything in your browser, or add Telegram for morning updates. Your choice, and you can change it later.</p>
+      <Step n={3} title="Vote for Jara, get free airtime" done={false} active={false}>
+        <p className="font-medium text-ink/60">Right after G$ is on: vote for Jara in the GoodBuilders council (free, Jara covers the fee), then send your 🎁 free ₦{WELCOME_NGN} airtime, try a quick exam practice and join the Jara community. After that, claim your G$ every day for ₦{DAILY_NGN} more airtime.</p>
       </Step>
     </main>
   )
@@ -846,7 +866,10 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
     window.scrollTo({ top: 0, behavior: 'instant' })
   }
   const [editing, setEditing] = useState<JarView | null>(null)
-  const [paying, setPaying] = useState(false)
+  // true opens the bill sheet; a number opens it on airtime for that many naira.
+  const [paying, setPaying] = useState<boolean | number>(false)
+  // The airtime card asks for a first vote itself; the revote card waits until it's done.
+  const [campaignAsksVote, setCampaignAsksVote] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [lastSteps, setLastSteps] = useState<{ lane: Lane; text: string }[] | null>(null)
   const { snapshot: snap } = state
@@ -900,7 +923,20 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
         <div hidden={tab !== 'overview'}>
           <div className="overview-grid">
             <div className="grid min-w-0 content-start gap-6">
-              <ExamWeekBanner />
+              {!mock && state.user.rootAddress && <RevoteCard rootAddress={state.user.rootAddress} hidden={campaignAsksVote} flash={flash} />}
+              {!mock && (
+                <AirtimeCampaignCard
+                  rootAddress={state.user.rootAddress}
+                  savedPhone={snap.jars.find((j) => j.kind === 'airtime')?.details.phone ?? snap.jars.find((j) => j.kind === 'data')?.details.phone ?? ''}
+                  claimerActive={state.user.claimerActive}
+                  refreshKey={`${state.activity[0]?.id ?? 0}:${snap.airtimeCreditGd ?? 0}`}
+                  flash={flash}
+                  onChanged={async () => { try { setState(await api<State>('/api/session')) } catch { /* the next refresh catches up */ } }}
+                  onBuy={state.config.billsLive ? (amountNgn) => setPaying(amountNgn) : undefined}
+                  onTurnOn={onProfile}
+                  onAskingVote={setCampaignAsksVote}
+                />
+              )}
               <StreakBanner streak={state.campusStreak} />
               {!mock && state.user.claimerActive && <SelfClaimCard rootAddress={state.user.rootAddress} onClaimed={async (text) => { flash(text); try { setState(await api<State>('/api/session')) } catch { /* the next refresh catches up */ } }} />}
               <BalanceBar state={state} onProfile={onProfile} onPay={state.config.billsLive ? () => setPaying(true) : undefined} />
@@ -950,7 +986,7 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
 
       {mock && <DemoControls run={run} setState={setState} rate={snap.ngnPerGd} onRunAgent={runAgent} />}
 
-      {paying && <PayBillSheet state={state} setState={setState} flash={flash} onClose={() => setPaying(false)} onEditLight={() => { setPaying(false); setEditing(snap.jars.find((j) => j.kind === 'light') ?? null) }} />}
+      {paying !== false && <PayBillSheet state={state} setState={setState} flash={flash} initialAirtimeNgn={typeof paying === 'number' ? paying : undefined} onClose={() => setPaying(false)} onEditLight={() => { setPaying(false); setEditing(snap.jars.find((j) => j.kind === 'light') ?? null) }} />}
 
       {editing && (
         <JarSheet
@@ -2217,20 +2253,23 @@ function PayBillSheet({
   flash,
   onClose,
   onEditLight,
+  initialAirtimeNgn,
 }: {
   state: State
   setState: (s: State) => void
   flash: (t: string) => void
   onClose: () => void
   onEditLight: () => void
+  /** Open on airtime for this amount (the free airtime in the Airtime jar). */
+  initialAirtimeNgn?: number
 }) {
   const dialogRef = useSheetDialog(onClose)
   const jar = (k: BillKindUi) => state.snapshot.jars.find((j) => j.kind === k)!
   const savedPhone = jar('airtime').details.phone ?? jar('data').details.phone ?? ''
   const light = jar('light').details
   const [kind, setKind] = useState<BillKindUi>('airtime')
-  const [amount, setAmount] = useState<number>(100)
-  const [custom, setCustom] = useState('')
+  const [amount, setAmount] = useState<number>(initialAirtimeNgn && [100, 200, 500, 1000].includes(initialAirtimeNgn) ? initialAirtimeNgn : 100)
+  const [custom, setCustom] = useState(initialAirtimeNgn && ![100, 200, 500, 1000].includes(initialAirtimeNgn) ? String(initialAirtimeNgn) : '')
   const [phone, setPhone] = useState(savedPhone)
   const [network, setNetwork] = useState<string>(detectNetwork(savedPhone.replace(/\D/g, '')) ?? 'mtn')
   const [plans, setPlans] = useState<{ code: string; name: string; amountNgn: number }[] | null>(null)
