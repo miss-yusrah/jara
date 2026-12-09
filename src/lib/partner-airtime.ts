@@ -219,7 +219,7 @@ export async function confirmPartnerAirtime(partner: string, id: string, txHash:
     const paid = read.payments
       .filter((p) => p.contract === contract && p.orderRef.toLowerCase() === ref.toLowerCase() && p.payer.toLowerCase() === order.payer.toLowerCase())
       .reduce((sum, p) => sum + p.amount, 0n)
-    if (paid < BigInt(order.quoteWei)) throw new PartnerError(`That transaction did not pay G$ ${formatEther(BigInt(order.quoteWei))} for this order from ${order.payer} through ${contract}.`)
+    if (paid < BigInt(order.quoteWei)) throw new PartnerError(paymentMismatch(read.payments, order, contract, ref, paid))
 
     const late = Date.now() > order.expiresAt
     const provider = getTopupProvider()
@@ -240,6 +240,31 @@ export async function confirmPartnerAirtime(partner: string, id: string, txHash:
     if (!bound) throw new PartnerError('That transaction already paid another order.', 409)
     return advancePartnerOrder((await getPartnerOrder(partner, id))!)
   })
+}
+
+/**
+ * Why a mined transaction doesn't pay this order, naming the first check it fails, so a partner can
+ * fix it without asking us. Every message keeps "did not pay" so existing error matching still works.
+ */
+function paymentMismatch(payments: Payment[], order: PartnerOrder, contract: Address, ref: Hex, paid: bigint): string {
+  const need = `G$ ${formatEther(BigInt(order.quoteWei))}`
+  const base = `That transaction did not pay ${need} for order ${order.id}`
+  if (payments.length === 0) {
+    return `${base}: it has no Paid event from JaraPartnerPay. Send the hash of the pay() call (the second call in "calls"), not the approve() or a plain G$ transfer.`
+  }
+  const ours = payments.filter((p) => p.contract === contract)
+  if (ours.length === 0) {
+    return `${base}: it paid through ${payments[0].contract}, but Jara's JaraPartnerPay is ${contract}. Use payContract from the quote.`
+  }
+  const forOrder = ours.filter((p) => p.orderRef.toLowerCase() === ref.toLowerCase())
+  if (forOrder.length === 0) {
+    return `${base}: it paid orderRef ${ours[0].orderRef}, but this order's orderRef is ${ref}. Send the calls from this order's quote unchanged.`
+  }
+  const fromPayer = forOrder.filter((p) => p.payer.toLowerCase() === order.payer.toLowerCase())
+  if (fromPayer.length === 0) {
+    return `${base}: it was paid from ${forOrder[0].payer}, but the order was quoted for ${order.payer}. Quote again with the address that sends pay() (for a smart wallet, the smart account's address).`
+  }
+  return `${base}: it paid G$ ${formatEther(paid)}, short of ${need}. Send the calls from the quote unchanged.`
 }
 
 /** Move a paid order on from its saved step. Cron, retries and status checks all come here. */
