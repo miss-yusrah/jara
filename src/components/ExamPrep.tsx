@@ -6,7 +6,6 @@ import { useEffect, useRef, useState } from 'react'
 import { clientRequest } from '@/lib/client-request'
 import { readApiResponse, responseMessage } from '@/lib/api-response'
 import { EXAM_OPTIONS, type ExamSession, type ExamSize } from '@/lib/exam-paper'
-import { ExamWeekPanel } from './ExamWeekPanel'
 
 type Home = {
   connected: boolean; balanceGd: number; creditGd?: number; priceGd: number; questionCount: number
@@ -23,7 +22,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return readApiResponse<T>(response)
 }
 
-export function ExamPrep({ initialRun, initialTopic, initialSquad = '' }: { initialRun: number | null; initialTopic: string; initialSquad?: string }) {
+export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | null; initialTopic: string }) {
   const router = useRouter()
   const [home, setHome] = useState<Home | null>(null)
   const [session, setSession] = useState<ExamSession | null>(null)
@@ -151,7 +150,6 @@ export function ExamPrep({ initialRun, initialTopic, initialSquad = '' }: { init
     <main className="mx-auto w-full max-w-4xl px-5 py-8 sm:px-10 sm:py-12">
       {error && <div role="alert" className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 text-red-900">{error} <button className="ml-2 underline" onClick={() => window.location.reload()}>Reload</button></div>}
       {loading ? <p role="status" className="py-20 text-center">Opening your exam prep…</p> : !home ? <div className="py-10"><h1 className="mb-4 text-3xl font-bold">Open exam prep in your Jara account</h1><Link href="/app" className={primary}>Go to Jara</Link></div> : !session ? <>
-        <ExamWeekPanel initialCode={initialSquad} inviteLink={home.inviteLink ?? null} />
         <p className="mb-3 text-sm font-bold uppercase tracking-widest text-forest/60">Your practice room</p>
         <h1 className="text-4xl font-bold sm:text-5xl">Get ready for exam day.</h1>
         <p className="mt-4 max-w-xl leading-7 text-forest/70">A {count}-question practice paper. Select your answers, work through the paper, and get your score with explanations at the end.</p>
@@ -180,7 +178,6 @@ export function ExamPrep({ initialRun, initialTopic, initialSquad = '' }: { init
         <h1 ref={heading} tabIndex={-1} className="mt-4 text-5xl font-bold">{session.score} <span className="text-2xl text-forest/50">/ {count}</span></h1>
         <p className="mt-3 text-xl">{Math.round((session.score ?? 0) / count * 100)}% correct</p>
         <p className="mt-3 break-words text-forest/65">{session.title}</p>
-        {session.examWeek && <div className="mt-5 rounded-2xl bg-forest p-4 text-cream"><p className="font-bold">+{session.examWeek.points} Exam Week points</p>{session.examWeek.cashbackGd > 0 && <p className="mt-1 text-sm text-cream/85">🎉 G$ {session.examWeek.cashbackGd} back as Jara credit for scoring so well. Use it on your next paper.</p>}</div>}
         <a className={`${secondary} mt-5 inline-block`} target="_blank" rel="noreferrer" href={`https://wa.me/?text=${encodeURIComponent(`I just scored ${session.score}/${count} on my ${session.title.slice(0, 60)} practice on Jara 🔥 Jara gives you free G$ every day and uses it to help you pass your exams.${home?.inviteLink ? ` Try it: ${home.inviteLink}` : ' usejara.xyz'}`)}`}>Share my score on WhatsApp</a>
         <div className="my-7 flex flex-wrap gap-3"><button className={primary} disabled={busy} onClick={() => void save(0, { restart: true })}>Try again · free</button><button className={secondary} disabled={busy} onClick={() => void newPractice()}>New practice</button></div>
         <h2 className="mb-5 text-2xl font-bold">Review your answers</h2>

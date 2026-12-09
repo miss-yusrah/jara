@@ -2,6 +2,7 @@ import { encodeFunctionData, formatEther, getAddress, parseAbi, parseEther, pars
 import { SPONSORED_CALL_CAP, entitlement, publicClient, sponsorWalletCall, ubiClaimPeriod } from './chain'
 import { run } from './db'
 import { serverConfig } from './env'
+import { campaignPhase } from './airtime-campaign'
 import { syncJars, withUserLock } from './jars'
 import { getUserById, type User } from './users'
 
@@ -19,6 +20,9 @@ export const dailyClaimAbi = parseAbi([
   'function factory() view returns (address)',
   'event SelfClaimed(address indexed owner, address indexed claimer, uint256 amount)',
 ])
+
+/** Hours Jara leaves each claim to the person while the airtime campaign runs (periods are 24 hours). */
+export const CAMPAIGN_WINDOW_HOURS = 20
 
 /** One-off G$ bonus for the first claim someone makes from their own wallet (paid by rewards.ts). */
 export const FIRST_SELF_CLAIM_BONUS_GD = 100
@@ -59,7 +63,9 @@ export function selfClaimConfig() {
   const live = cfg.chain.mode === 'celo'
   return {
     contract: live && /^0x[0-9a-fA-F]{40}$/.test(contract) ? (getAddress(contract) as Address) : null,
-    windowMs: Math.max(0, cfg.selfClaim.windowHours) * 3_600_000,
+    // During the airtime campaign the daily ₦50 needs the person's own claim, so Jara waits most of
+    // the day (CAMPAIGN_WINDOW_HOURS) before claiming for anyone who hasn't.
+    windowMs: Math.max(0, cfg.selfClaim.windowHours, cfg.selfClaim.windowHours > 0 && campaignPhase() === 'live' ? CAMPAIGN_WINDOW_HOURS : 0) * 3_600_000,
     gasCapWei: parseEther(String(Math.max(0, cfg.selfClaim.gasCapCelo))),
   }
 }

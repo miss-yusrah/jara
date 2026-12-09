@@ -247,7 +247,7 @@ const SCHEMA = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS credit_entries_user_idx ON credit_entries (user_id)`,
-  // Exam Week (exam-week.ts): study squads, and one scored row per practice paper's first finish.
+  // Exam Week (removed Dec 2026): study squads and scores. Kept so past records stay readable.
   `CREATE TABLE IF NOT EXISTS exam_squads (
     id TEXT PRIMARY KEY,
     event_id TEXT NOT NULL,
@@ -277,7 +277,6 @@ const SCHEMA = [
     submitted_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS exam_week_scores_user_idx ON exam_week_scores (event_id, user_id)`,
-  // Exam Week Telegram reminders already sent (exam-week-reminders.ts): one per person, week and kind.
   // First self-claim reminders on Telegram (self-claim-nudges.ts): at most two per person, ever.
   `CREATE TABLE IF NOT EXISTS self_claim_nudges (
     user_id TEXT NOT NULL REFERENCES users (id),
@@ -285,6 +284,7 @@ const SCHEMA = [
     sent_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, kind)
   )`,
+  // Exam Week Telegram reminders already sent (removed Dec 2026).
   `CREATE TABLE IF NOT EXISTS exam_week_nudges (
     event_id TEXT NOT NULL,
     user_id TEXT NOT NULL REFERENCES users (id),
@@ -404,6 +404,10 @@ async function connect(): Promise<Client> {
     'ALTER TABLE activity ADD COLUMN operation_id TEXT',
     // Jara credit covering part of a purchase (the rest is charged from the wallet).
     "ALTER TABLE payments ADD COLUMN credit_wei TEXT NOT NULL DEFAULT '0'",
+    // Credit pools (credit.ts): 'any', or 'airtime' (the airtime campaign, airtime and data only).
+    "ALTER TABLE credit_entries ADD COLUMN pool TEXT NOT NULL DEFAULT 'any'",
+    // The part of credit_wei that came from the 'airtime' pool, so a refund goes back to the right pool.
+    "ALTER TABLE payments ADD COLUMN airtime_credit_wei TEXT NOT NULL DEFAULT '0'",
     'CREATE UNIQUE INDEX IF NOT EXISTS activity_operation_idx ON activity(operation_id)',
     'CREATE INDEX IF NOT EXISTS streak_runs_open_idx ON streak_runs (event_id, finished_at, paid_at)',
     // Accounts opened by a purchase through a partner app (e.g. 'goodbuild'), not a Jara sign-up.

@@ -1,0 +1,222 @@
+'use client'
+
+import { useCallback, useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { readApiResponse } from '@/lib/api-response'
+import { NETWORKS, NETWORK_INFO, detectNetwork } from '@/lib/catalog'
+import { clientRequest } from '@/lib/client-request'
+import { EXAM_OPTIONS, EXAM_SIZES } from '@/lib/exam-paper'
+import type { CampaignState } from '@/lib/airtime-campaign'
+import { COMMUNITY_LINKS } from '@/lib/airtime-campaign-dates'
+import { FlowVote } from './FlowVote'
+import { Icon } from './Icon'
+
+// The free airtime campaign card (lib/airtime-campaign.ts): vote for Jara, then ₦100 once, then ₦50
+// for every day the person claims their own G$. The airtime waits in their Airtime jar as credit; buying it goes
+// through /api/bills like any other airtime, and the credit pays.
+
+async function call<T>(path: string, body?: unknown): Promise<T> {
+  return readApiResponse<T>(await fetch(path, body === undefined
+    ? { cache: 'no-store' }
+    : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+}
+
+const COMMUNITY_KEY = 'jara-community-done'
+const communitySeen = () => { try { return window.localStorage.getItem(COMMUNITY_KEY) === '1' } catch { return false } }
+
+const day = (ms: number) => new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short' }).format(ms)
+
+export function AirtimeCampaignCard({ rootAddress, savedPhone, claimerActive, refreshKey, flash, onChanged, onBuy, onTurnOn, onAskingVote }: {
+  /** Their verified GoodDollar wallet, which votes. */
+  rootAddress: string | null
+  savedPhone: string
+  claimerActive: boolean
+  /** Changes whenever the account might have changed (a claim, a payment), to reload the card. */
+  refreshKey: string
+  flash: (text: string, ms?: number) => void
+  /** Reload the dashboard after airtime was added or bought. */
+  onChanged: () => Promise<void>
+  /** Open the airtime sheet for this many naira. */
+  onBuy?: (amountNgn: number) => void
+  /** Where people who haven't turned on G$ yet go to do it. */
+  onTurnOn: () => void
+  /** Whether this card is showing the vote step (so other vote prompts stay out of the way). */
+  onAskingVote?: (asking: boolean) => void
+}) {
+  const router = useRouter()
+  const [c, setC] = useState<CampaignState | null>(null)
+  const [phone, setPhone] = useState(savedPhone)
+  const [network, setNetwork] = useState<string>(detectNetwork(savedPhone.replace(/\D/g, '')) ?? 'mtn')
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [exam, setExam] = useState<string>('JAMB')
+  const [subject, setSubject] = useState('')
+  const [practiceLater, setPracticeLater] = useState(false)
+  // The community step is a nudge, not a gate: tapping any link (or "Done") puts it away on this device.
+  const [communityDone, setCommunityDone] = useState(true)
+  const finishCommunity = () => {
+    setCommunityDone(true)
+    try { window.localStorage.setItem(COMMUNITY_KEY, '1') } catch { /* private browsing */ }
+  }
+
+  const load = useCallback(() => call<CampaignState>('/api/campaign').then((next) => { setCommunityDone(communitySeen()); setC(next); return next }).catch(() => { setC(null); return null }), [])
+  // A fresh vote can take a few seconds to show on the server's node: check again before giving up.
+  const afterVote = useCallback(async () => {
+    for (let i = 0; i < 5; i++) {
+      const next = await load()
+      if (!next?.voteRequired) return
+      await new Promise((resolve) => setTimeout(resolve, 3000))
+    }
+  }, [load])
+  useEffect(() => { void load() }, [load, refreshKey])
+  const askingVote = Boolean(c && c.phase === 'live' && !c.welcomeDone && c.open && c.voteRequired && rootAddress)
+  useEffect(() => { onAskingVote?.(askingVote) }, [askingVote, onAskingVote])
+
+  if (!c) return null
+  const credit = c.airtimeCreditNgn
+  // Before it starts, or after it ends with nothing left to spend: nothing to show.
+  if (c.phase === 'soon' || (c.phase === 'ended' && credit < 50)) return null
+
+  const onPhone = (v: string) => {
+    setPhone(v)
+    const n = detectNetwork(v.replace(/\D/g, '').replace(/^234/, '0'))
+    if (n) setNetwork(n)
+  }
+
+  const sendWelcome = async () => {
+    setError('')
+    try {
+      setBusy('Adding your free airtime…')
+      await call('/api/campaign', { action: 'welcome' })
+      setBusy(`Sending ₦${c.welcomeNgn} airtime…`)
+      const review = await call<{ id: string }>('/api/bills', { action: 'prepare', kind: 'airtime', amountNgn: c.welcomeNgn, phone, network })
+      const paid = await call<{ reply: { text: string } }>('/api/bills', { action: 'confirm', actionId: review.id, response: 'compact' })
+      flash(paid.reply.text, 6000)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong. Try again.')
+    } finally {
+      setBusy('')
+      await Promise.all([load(), onChanged().catch(() => undefined)])
+    }
+  }
+
+  // Same request identity as the exam page (ExamPrep), so a retry there never pays twice.
+  const startPractice = async () => {
+    setError('')
+    const input = `${exam}: ${subject.trim()}`
+    const payment = clientRequest('exam', input)
+    try {
+      setBusy('Writing your 5 questions…')
+      const paper = await call<{ id: number }>('/api/exams', { topic: input, requestId: payment.id, size: 'quick' })
+      payment.finish()
+      router.push(`/app/exam?run=${paper.id}`)
+    } catch (err) {
+      setBusy('')
+      setError(err instanceof Error ? err.message : 'Couldn’t start your practice. Try again.')
+    }
+  }
+
+  const canSend = phone.replace(/\D/g, '').length >= 10 && !busy
+  const field = 'w-full rounded-xl border border-ink/15 bg-white px-4 py-3 text-sm font-medium outline-none focus:border-forest'
+
+  return (
+    <section className="app-card overflow-hidden" aria-label="Free airtime">
+      <div className="bg-[#fff6ec] px-5 py-4 sm:px-6">
+        <p className="text-[11px] font-bold tracking-[0.14em] text-mandarin uppercase">Free airtime · until {day(c.endAt - 1)}</p>
+        <h2 className="mt-1 flex items-center gap-2 text-xl font-bold tracking-tight"><span aria-hidden="true">🎁</span>
+          {!c.welcomeDone && c.phase === 'live' ? (c.voteRequired && c.open ? `Vote for Jara, get ₦${c.welcomeNgn} free airtime` : `Your free ₦${c.welcomeNgn} airtime is ready`) : `₦${c.dailyNgn} airtime every day you claim`}
+        </h2>
+      </div>
+
+      <div className="grid gap-4 p-5 sm:p-6">
+        {!c.welcomeDone && c.phase === 'live' && (!c.open ? (
+          <p className="text-sm text-ink/65">Today’s free airtime has all been given out. Check back soon.</p>
+        ) : c.voteRequired && rootAddress ? (
+          <div className="grid gap-2">
+            <p className="text-sm text-ink/65"><b>Step 1 of 2:</b> support Jara with all your free GoodBuilders votes. Voted before? You may have more votes now: renew with your full number. Jara covers the network fee, and your ₦{c.welcomeNgn} airtime unlocks as soon as your vote is confirmed.</p>
+            <FlowVote key={rootAddress} rootAddress={rootAddress} onVoted={() => void afterVote()} />
+          </div>
+        ) : (
+          <div className="grid gap-3">
+            <p className="text-sm text-ink/65">Send it to your phone now. It’s on Jara, no G$ needed.</p>
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+              <input value={phone} onChange={(e) => onPhone(e.target.value)} inputMode="tel" autoComplete="tel" placeholder="0803 123 4567" aria-label="Phone number" className={field} />
+              <select value={network} onChange={(e) => setNetwork(e.target.value)} aria-label="Network" className={field}>
+                {NETWORKS.map((n) => <option key={n} value={n}>{NETWORK_INFO[n].label}</option>)}
+              </select>
+            </div>
+            <button onClick={sendWelcome} disabled={!canSend} className="app-button min-h-12 justify-center bg-forest text-sm text-cream hover:bg-forest-soft disabled:opacity-60">
+              {busy || `Send ₦${c.welcomeNgn} airtime`} {!busy && <Icon name="arrow" className="h-4 w-4" />}
+            </button>
+          </div>
+        ))}
+
+        {c.phase === 'live' && c.welcomeDone && !c.practiceDone && !practiceLater && (
+          <div className="grid gap-3 rounded-2xl border border-forest/15 p-4">
+            <div>
+              <p className="font-bold">📚 Next: try a quick exam practice</p>
+              <p className="mt-0.5 text-sm text-ink/60">{EXAM_SIZES.quick.questions} questions, about 3 minutes, with answers explained. G$ {EXAM_SIZES.quick.priceGd} from your AI jar, which half of your daily G$ fills.</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-[auto_1fr]">
+              <select value={exam} onChange={(e) => setExam(e.target.value)} aria-label="Exam" className={field}>
+                {EXAM_OPTIONS.map((o) => <option key={o}>{o}</option>)}
+              </select>
+              <input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={200} placeholder="Subject, e.g. Biology: genetics" aria-label="Subject" className={field} />
+            </div>
+            <div className="flex flex-wrap items-center gap-4">
+              <button onClick={startPractice} disabled={subject.trim().length < 3 || Boolean(busy)} className="app-button bg-forest text-cream hover:bg-forest-soft disabled:opacity-60">Start practice <Icon name="arrow" className="h-4 w-4" /></button>
+              <button onClick={() => setPracticeLater(true)} className="text-sm font-semibold text-ink/55 underline hover:text-forest">Later</button>
+              {/funds|needs G\$/i.test(error) && <a href={`/app/exam?topic=${encodeURIComponent(subject.trim())}`} className="text-sm font-bold text-forest underline">Top up your AI jar →</a>}
+            </div>
+          </div>
+        )}
+
+        {c.phase === 'live' && c.welcomeDone && (c.practiceDone || practiceLater) && !communityDone && (
+          <div className="grid gap-3 rounded-2xl border border-forest/15 p-4">
+            <div>
+              <p className="font-bold">👋 Join the Jara community</p>
+              <p className="mt-0.5 text-sm text-ink/60">Pick the one you use. We share daily claim reminders, exam tips and new rewards there.</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {COMMUNITY_LINKS.map((l) => (
+                <a key={l.id} href={l.href} target="_blank" rel="noopener noreferrer" onClick={finishCommunity} className="app-button-secondary text-sm">{l.label}</a>
+              ))}
+              <button onClick={finishCommunity} className="text-sm font-semibold text-ink/55 underline hover:text-forest">Done</button>
+            </div>
+          </div>
+        )}
+
+        {c.phase === 'live' && (c.welcomeDone || !c.open) && (
+          <div className="flex items-start gap-3 rounded-2xl bg-[#edf2e8] p-4">
+            <Icon name={c.dailyDone ? 'check' : 'sun'} className="mt-0.5 h-5 w-5 shrink-0 text-forest" />
+            <div className="text-sm">
+              {c.dailyDone ? (
+                <><p className="font-bold">Today’s ₦{c.dailyNgn} is in your Airtime jar.</p><p className="mt-0.5 text-ink/60">Come back tomorrow, claim your G$, and get ₦{c.dailyNgn} more.</p></>
+              ) : claimerActive ? (
+                <><p className="font-bold">Claim today’s G$ to get ₦{c.dailyNgn} airtime.</p><p className="mt-0.5 text-ink/60">Tap Claim on the card below. The ₦{c.dailyNgn} goes straight into your Airtime jar.</p></>
+              ) : (
+                <><p className="font-bold">Turn on G$ to get ₦{c.dailyNgn} airtime every day.</p>
+                  <button onClick={onTurnOn} className="mt-1 font-bold text-forest underline">Turn on G$ →</button></>
+              )}
+            </div>
+          </div>
+        )}
+
+        {credit >= 50 && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold tracking-wider text-ink/45 uppercase">In your Airtime jar</p>
+              <p className="text-2xl font-bold tracking-tight">₦{credit.toLocaleString('en-US')} <span className="text-sm font-semibold text-ink/50">free airtime</span></p>
+            </div>
+            {onBuy && <button onClick={() => onBuy(Math.floor(credit / 50) * 50)} className="app-button bg-crest text-ink hover:bg-crest-soft"><Icon name="arrow" className="h-4 w-4 -rotate-45" /> Buy airtime</button>}
+          </div>
+        )}
+        {credit > 0 && credit < 50 && c.phase === 'live' && <p className="text-xs text-ink/55">₦{credit} free airtime saved. Airtime starts from ₦50, so it adds up with tomorrow’s.</p>}
+
+        {busy && <p role="status" className="text-sm font-semibold text-forest">{busy}</p>}
+        {error && <p role="alert" className="text-sm font-semibold text-mandarin">{error}</p>}
+        <p className="text-[11px] leading-relaxed text-ink/45">Free airtime is for airtime and data in Jara only and can’t be withdrawn. One welcome gift and one daily gift per GoodDollar account, while it lasts.</p>
+      </div>
+    </section>
+  )
+}

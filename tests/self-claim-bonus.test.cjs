@@ -7,7 +7,9 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { parseEther } = require('viem')
 const directory = mkdtempSync(path.join(tmpdir(), 'jara-self-claim-bonus-'))
-Object.assign(process.env, { DATABASE_URL: `file:${directory}/test.db`, CHAIN_MODE: 'celo', TOPUP_PROVIDER: 'mock', GD_NGN_RATE: '1', TREASURY_PRIVATE_KEY: `0x${'1'.repeat(64)}`, DAILY_CLAIM_CONTRACT: '0x00000000000000000000000000000000000Da11C', SELF_CLAIM_WINDOW_HOURS: '12', WALLET_ENCRYPTION_KEY: 'ab'.repeat(32) })
+Object.assign(process.env, { DATABASE_URL: `file:${directory}/test.db`, CHAIN_MODE: 'celo', TOPUP_PROVIDER: 'mock', GD_NGN_RATE: '1', TREASURY_PRIVATE_KEY: `0x${'1'.repeat(64)}`, DAILY_CLAIM_CONTRACT: '0x00000000000000000000000000000000000Da11C', SELF_CLAIM_WINDOW_HOURS: '12', WALLET_ENCRYPTION_KEY: 'ab'.repeat(32),
+  // The airtime campaign lengthens the window while it runs (tested in airtime-campaign.test.cjs).
+  AIRTIME_CAMPAIGN_START_AT: '0', AIRTIME_CAMPAIGN_END_AT: '1' })
 const { db, run } = require('../src/lib/db.ts')
 const users = require('../src/lib/users.ts')
 const chain = require('../src/lib/chain.ts')
