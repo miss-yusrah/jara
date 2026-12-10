@@ -15,14 +15,14 @@ type View =
   | { enabled: true; contract: Address; claimed: boolean; firstClaimBonusGd: number; availableGd: number; autoClaimAt: number; nextPeriodAt: number }
 
 const CLAIM_ABI = [{ type: 'function', name: 'claim', stateMutability: 'nonpayable', inputs: [], outputs: [{ type: 'uint256' }] }] as const
-const time = (ms: number) => new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' }).format(ms)
 const gd = (n: number) => `G$ ${Math.floor(n).toLocaleString('en-US')}`
 
 async function post<T>(body: unknown): Promise<T & { pending?: boolean; message?: string }> {
   return readApiResponse(await fetch('/api/claim/self', { method: 'POST', headers: { 'content-type': 'application/json', 'x-self-claim': '1' }, body: JSON.stringify(body) }))
 }
 
-export function SelfClaimCard({ rootAddress, onClaimed }: { rootAddress: string | null; onClaimed: (message: string) => void }) {
+/** `bare`: just the line and the Claim button, for inside another card (the free airtime card). */
+export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAddress: string | null; onClaimed: (message: string) => void; bare?: boolean }) {
   const [view, setView] = useState<View | null>(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -37,11 +37,11 @@ export function SelfClaimCard({ rootAddress, onClaimed }: { rootAddress: string 
 
   const confirm = useCallback(async (tx: Hex) => {
     setBusy('Confirming your claim…')
-    const result = await post<{ amountGd: number; streak: number; bonusGd?: number; airtimeNgn?: number }>({ action: 'confirm', hash: tx })
+    const result = await post<{ amountGd: number; streak: number; bonusGd?: number; airtimeNgn?: number; airtimeSpinLost?: boolean }>({ action: 'confirm', hash: tx })
     if (result.pending) { setError(result.message ?? 'Still confirming. Check again in a minute.'); return }
     try { localStorage.removeItem(pendingKey) } catch { /* harmless */ }
     setHash(null)
-    onClaimed(`You claimed ${gd(result.amountGd)} from your own wallet.${result.airtimeNgn ? ` 🎁 ₦${result.airtimeNgn} airtime added to your Airtime jar.` : ''}${result.bonusGd ? ` Your ${gd(result.bonusGd)} bonus is on its way too.` : ''}`)
+    onClaimed(`You claimed ${gd(result.amountGd)} from your own wallet.${result.airtimeNgn ? ` 🎉 You won ₦${result.airtimeNgn} airtime in today's spin!` : result.airtimeSpinLost ? ' No airtime win today. Claim tomorrow and spin again.' : ''}${result.bonusGd ? ` Your ${gd(result.bonusGd)} bonus is on its way too.` : ''}`)
     await refresh()
   }, [onClaimed, pendingKey, refresh])
 
@@ -90,33 +90,25 @@ export function SelfClaimCard({ rootAddress, onClaimed }: { rootAddress: string 
   }
 
   const open = !view.claimed && view.availableGd > 0
+  // Only while there is something to claim (or a claim in progress): once done, the card goes away.
+  if (!open && !busy && !hash && !error) return null
   return (
-    <section className="app-card p-5" aria-label="Claim today’s G$">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight"><Icon name="sun" className="h-5 w-5 text-mandarin" /> Claim today’s G$</h2>
-          <p className="mt-1.5 text-sm leading-relaxed text-ink/65">
-            {view.claimed
-              ? `Claimed for today. The next claim opens at ${time(view.nextPeriodAt)}.`
-              : open
-                ? `${gd(view.availableGd)} is ready. Claim it from your own wallet; Jara covers the network fee. If you don’t, Jara claims it for you after ${time(view.autoClaimAt)}.`
-                : `Nothing to claim right now. The next claim opens at ${time(view.nextPeriodAt)}.`}
-          </p>
-          {open && view.firstClaimBonusGd > 0 && (
-            <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-mandarin/10 px-3 py-1 text-xs font-bold text-mandarin">
-              <Icon name="sun" className="h-3.5 w-3.5" /> First time? Get a {gd(view.firstClaimBonusGd)} bonus
-            </p>
-          )}
-        </div>
+    <section className={bare ? '' : 'app-card px-5 py-4'} aria-label="Claim today’s G$">
+      <div className="flex items-center justify-between gap-4">
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          {!bare && <Icon name="sun" className="h-5 w-5 text-mandarin" />}
+          <span className="font-bold">{open ? `${gd(view.availableGd)} ready to claim` : 'Claim today’s G$'}</span>
+          {open && view.firstClaimBonusGd > 0 && <span className="rounded-full bg-mandarin/10 px-2.5 py-0.5 text-xs font-bold text-mandarin">+{gd(view.firstClaimBonusGd)} first-time bonus</span>}
+        </p>
         {open && (
           <button onClick={claim} disabled={Boolean(busy)} className="app-button shrink-0 bg-forest text-cream hover:bg-forest-soft disabled:opacity-60">
             {busy ? 'Claiming…' : 'Claim'}
           </button>
         )}
       </div>
-      {busy && <p className="mt-3 text-sm font-semibold text-forest" role="status">{busy}</p>}
+      {busy && <p className="mt-2 text-sm font-semibold text-forest" role="status">{busy}</p>}
       {hash && <a className="mt-2 inline-block text-xs font-semibold text-forest underline" href={`https://celoscan.io/tx/${hash}`} target="_blank" rel="noreferrer">View your claim on Celoscan</a>}
-      {error && <p role="alert" className="mt-3 text-sm font-semibold text-mandarin">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-sm font-semibold text-mandarin">{error}</p>}
     </section>
   )
 }

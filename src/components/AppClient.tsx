@@ -20,7 +20,7 @@ import { DashboardNav, dashboardView, type DashboardView } from './DashboardNav'
 import { StreakBanner, type StreakBannerState } from './StreakBanner'
 import { DailyChallenge } from './DailyChallenge'
 import { FlowVote } from './FlowVote'
-import { AirtimeCampaignCard } from './AirtimeCampaign'
+import { AirtimeCampaignCard, type CampaignStep } from './AirtimeCampaign'
 import { RevoteCard } from './RevoteCard'
 import { campaignLiveByDefault, DAILY_NGN, WELCOME_NGN } from '@/lib/airtime-campaign-dates'
 import { fvReturn } from '@/lib/fv-return'
@@ -500,7 +500,7 @@ function Welcome({ onStart, refCode: refFromUrl }: { onStart: (s: State, provide
         <div className="mt-7 border-t border-ink/10 pt-5">
           <p className="text-xs font-bold tracking-wider text-ink/45 uppercase">Then we’ll help you</p>
           <ol className="mt-3 grid gap-3 text-sm text-ink/65">
-            {['Verify once on GoodDollar, if you haven’t', 'Turn on G$ and vote for Jara', campaignLiveByDefault() ? `Get ₦${WELCOME_NGN} free airtime, then ₦${DAILY_NGN} every day you claim` : 'Choose your budgets and optional jobs'].map((step, i) => <li key={step} className="flex items-center gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#edf2e8] text-xs font-bold text-forest">{i + 1}</span>{step}</li>)}
+            {['Verify once on GoodDollar, if you haven’t', 'Turn on G$ and vote for Jara', campaignLiveByDefault() ? `Get ₦${WELCOME_NGN} free airtime, then spin daily to win ₦${DAILY_NGN}` : 'Choose your budgets and optional jobs'].map((step, i) => <li key={step} className="flex items-center gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#edf2e8] text-xs font-bold text-forest">{i + 1}</span>{step}</li>)}
           </ol>
           <p className="mt-5 text-xs leading-relaxed text-ink/50">Already started on Telegram? Open the setup link from the bot to continue with your account.</p>
         </div>
@@ -654,7 +654,7 @@ function Onboarding({ state, setState, flash, startWallet }: { state: State; set
   return (
     <main className="mx-auto grid max-w-xl gap-6 px-4 py-10">
       <div>
-        <p className="text-[11px] font-bold tracking-[0.14em] text-forest/70 uppercase">Setup · step {step} of 3</p>
+        <p className="text-[11px] font-bold tracking-[0.14em] text-forest/70 uppercase">Setup · step {step} of {SETUP_STEPS.length}</p>
         <h1 className="mt-2 text-4xl leading-none font-semibold tracking-[-0.045em] sm:text-5xl">
           {state.user.name ? `${state.user.name}, let's` : "Let's"} connect your GoodDollar.
         </h1>
@@ -808,8 +808,11 @@ function Onboarding({ state, setState, flash, startWallet }: { state: State; set
         )}
       </Step>
 
+      {/* What comes after, so the whole path is in view; the dashboard walks them through it (SetupFlow). */}
+      {SETUP_STEPS.slice(2).map((title, i) => <Step key={title} n={i + 3} title={title} done={false} active={false}>{null}</Step>)}
+
       <Step n={3} title="Vote for Jara, get free airtime" done={false} active={false}>
-        <p className="font-medium text-ink/60">Right after G$ is on: vote for Jara in the GoodBuilders council (free, Jara covers the fee), then send your 🎁 free ₦{WELCOME_NGN} airtime, try a quick exam practice and join the Jara community. After that, claim your G$ every day for ₦{DAILY_NGN} more airtime.</p>
+        <p className="font-medium text-ink/60">Right after G$ is on: vote for Jara in the GoodBuilders council (free, Jara covers the fee), join the Jara community, then send your 🎁 free ₦{WELCOME_NGN} airtime and try a quick exam practice. After that, claim your G$ every day and spin for a chance to win ₦{DAILY_NGN} airtime.</p>
       </Step>
     </main>
   )
@@ -828,6 +831,132 @@ function Step({ n, title, done, active, children }: { n: number; title: string; 
       </div>
       {children}
     </section>
+  )
+}
+
+
+// ---------- guided setup, after G$ is turned on ----------
+
+const SETUP_STEPS = ['Verify on GoodDollar', 'Turn on G$', 'Claim your G$', 'Vote for Jara', 'Join the Jara community', `Get your free ₦${WELCOME_NGN} airtime`, 'Try a quick exam practice'] as const
+const setupDoneKey = (root: string | null) => `jara-setup-done:${(root ?? '').toLowerCase()}`
+/** Whether this device already finished (or skipped, this visit) the guided setup. */
+function setupFinished(root: string | null): boolean {
+  try { return localStorage.getItem(setupDoneKey(root)) === '1' || sessionStorage.getItem(setupDoneKey(root)) === '1' } catch { return false }
+}
+
+/**
+ * The rest of setup, one step at a time, so nobody lands on an empty dashboard and has to find the next
+ * thing: allow spending (if that approval was skipped), claim today's G$, vote for Jara, join the community,
+ * the free ₦100 airtime, then a quick exam practice (which they can skip). Each finished step opens the next by itself; steps that are already done are
+ * skipped. When nothing is left it calls onDone and the normal dashboard shows.
+ */
+function SetupFlow({ state, setState, flash, onDone }: { state: State; setState: (s: State) => void; flash: (t: string) => void; onDone: (finished: boolean) => void }) {
+  const [claim, setClaim] = useState<{ open: boolean } | null>(null)
+  // undefined: the campaign card hasn't loaded yet.
+  const [campaign, setCampaign] = useState<CampaignStep | null | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const root = state.user.rootAddress
+  const limitMissing = Boolean(state.user.claimerActive && state.config.spendingContract && state.snapshot.limitTotalGd <= 0)
+
+  const loadClaim = useCallback(() => fetch('/api/claim/self', { cache: 'no-store' })
+    .then((r) => readApiResponse<{ enabled: boolean; claimed?: boolean; availableGd?: number }>(r))
+    .then((v) => setClaim({ open: Boolean(v.enabled && !v.claimed && (v.availableGd ?? 0) > 0) }))
+    .catch(() => setClaim({ open: false })), [])
+  useEffect(() => {
+    let live = true
+    void fetch('/api/claim/self', { cache: 'no-store' })
+      .then((r) => readApiResponse<{ enabled: boolean; claimed?: boolean; availableGd?: number }>(r))
+      .then((v) => { if (live) setClaim({ open: Boolean(v.enabled && !v.claimed && (v.availableGd ?? 0) > 0) }) })
+      .catch(() => { if (live) setClaim({ open: false }) })
+    return () => { live = false }
+  }, [])
+  // If the campaign can't be read, don't keep people waiting on it.
+  useEffect(() => {
+    const t = setTimeout(() => setCampaign((c) => (c === undefined ? null : c)), 12_000)
+    return () => clearTimeout(t)
+  }, [])
+
+  const loading = !limitMissing && (claim === null || campaign === undefined)
+  // Nothing left to guide: the free airtime and practice are done or skipped (or not on offer) and the spending limit is set.
+  const finished = !limitMissing && !loading && campaign === null
+  const step = limitMissing ? 2 : loading || finished ? 0 : claim?.open ? 3 : campaign === 'vote' ? 4 : campaign === 'community' ? 5 : campaign === 'send' ? 6 : 7
+  useEffect(() => { if (finished) onDone(true) }, [finished, onDone])
+
+  const refresh = async () => { try { setState(await api<State>('/api/session')) } catch { /* the next refresh catches up */ } }
+  // Each new step starts at the top of the screen, so it's the first thing they see.
+  useEffect(() => { if (step) window.scrollTo({ top: 0, behavior: 'smooth' }) }, [step])
+
+  return (
+    <div className="mx-auto grid max-w-xl gap-4">
+      <div>
+        <p className="text-[11px] font-bold tracking-[0.14em] text-forest/70 uppercase">{step ? `Setup · step ${step} of ${SETUP_STEPS.length}` : 'Setup'}</p>
+        <div className="mt-2 flex gap-1.5" aria-hidden="true">
+          {SETUP_STEPS.map((t, i) => <span key={t} className={`h-1.5 flex-1 rounded-full ${step && i + 1 < step ? 'bg-forest' : i + 1 === step ? 'bg-mandarin' : 'bg-ink/10'}`} />)}
+        </div>
+        {!step && <p className="mt-4 text-sm font-semibold text-ink/55">Getting your next step…</p>}
+      </div>
+      {SETUP_STEPS.flatMap((title, i) => {
+        const n = i + 1
+        const active = n === step
+        // Steps 4–7 come from the campaign card. One flat list and one key keep it mounted (its state known
+        // early) as it moves from step to step; before step 4 it waits hidden.
+        const campaign = (
+          <div key="campaign" hidden={step < 4}>
+            <Step n={n} title={title} done={false} active>
+              <AirtimeCampaignCard
+                guided
+                rootAddress={root}
+                savedPhone={state.snapshot.jars.find((j) => j.kind === 'airtime')?.details.phone ?? ''}
+                claimerActive={state.user.claimerActive}
+                refreshKey={`${state.activity[0]?.id ?? 0}:${state.snapshot.airtimeCreditGd ?? 0}`}
+                flash={flash}
+                onChanged={refresh}
+                onTurnOn={() => undefined}
+                onStep={setCampaign}
+              />
+            </Step>
+          </div>
+        )
+        if (n >= 4 && n === step) return [campaign]
+        // Finished steps are in the bar above; the ones still to come are a short list under the current one.
+        if (step && n < step) return []
+        if (!active) {
+          const later = <p key={title} className="flex items-center gap-3 px-2 text-sm font-semibold text-ink/40"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-ink/5 text-xs">{n}</span>{title}</p>
+          return n === 4 && step < 4 ? [later, campaign] : [later]
+        }
+        const row = (
+          <Step key={title} n={n} title={title} done={false} active>
+            {active && n === 2 && (
+              <div className="grid gap-3">
+                <p className="font-medium text-ink/75">One more approval in your wallet: let Jara use up to G$ {gdFmt(state.config.limitGd)} of your daily G$ for airtime and AI. Without it, your balance shows G$ 0. Jara pays the network fee and you can cancel any time.</p>
+                <WalletActionButton
+                  disabled={busy}
+                  label={busy ? 'Approve in your wallet…' : 'Allow in my wallet'}
+                  onProvider={async (provider) => {
+                    setBusy(true); setError('')
+                    try {
+                      await setSpendingLimit(provider, state.config.spendingContract!, state.config.limitGd, root ?? undefined, { days: state.config.policyDays })
+                      setState(await api<State>('/api/wallet', { action: 'refresh' }))
+                    } finally { setBusy(false) }
+                  }}
+                  onError={(err) => setError(walletErrorMessage(err))}
+                />
+              </div>
+            )}
+            {active && n === 3 && (
+              <div className="grid gap-3">
+                <p className="font-medium text-ink/75">Your free daily G$ is ready. Claim it from your own wallet; Jara pays the network fee.</p>
+                <SelfClaimCard bare rootAddress={root} onClaimed={async (text) => { flash(text); await Promise.all([loadClaim(), refresh()]) }} />
+              </div>
+            )}
+          </Step>
+        )
+        return [row]
+      })}
+      {error && <p role="alert" className="rounded-xl bg-[#fcf0e7] px-4 py-3 text-sm font-semibold text-ink">{error}</p>}
+      <button onClick={() => onDone(false)} className="justify-self-center text-sm font-semibold text-ink/50 underline hover:text-forest">Go to my dashboard for now</button>
+    </div>
   )
 }
 
@@ -870,6 +999,13 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
   const [paying, setPaying] = useState<boolean | number>(false)
   // The airtime card asks for a first vote itself; the revote card waits until it's done.
   const [campaignAsksVote, setCampaignAsksVote] = useState(false)
+  // New people finish setup one step at a time (SetupFlow) before the full dashboard.
+  const [inSetup, setInSetup] = useState(() => state.config.chainMode !== 'mock' && state.user.claimerActive && !setupFinished(state.user.rootAddress))
+  const endSetup = useCallback((finished: boolean) => {
+    try { (finished ? localStorage : sessionStorage).setItem(setupDoneKey(state.user.rootAddress), '1') } catch { /* private browsing */ }
+    setInSetup(false)
+    window.scrollTo({ top: 0, behavior: 'instant' })
+  }, [state.user.rootAddress])
   const [busy, setBusy] = useState<string | null>(null)
   const [lastSteps, setLastSteps] = useState<{ lane: Lane; text: string }[] | null>(null)
   const { snapshot: snap } = state
@@ -903,6 +1039,7 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
     vote: { title: 'Back Jara on Flowstate.', description: 'Use your GoodBuilders community votes to support Jara. It’s free: Jara covers the network fee.' },
   }
   const canVote = !mock && state.user.connected && Boolean(state.user.rootAddress)
+  const onSelfClaimed = async (text: string) => { flash(text); try { setState(await api<State>('/api/session')) } catch { /* the next refresh catches up */ } }
 
   return (
     <div className="dashboard-shell">
@@ -919,9 +1056,10 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
         </div>
 
         <div hidden={tab !== 'rewards'} className="max-w-3xl"><DailyChallenge rootAddress={state.user.rootAddress} /></div>
-        {!mock && <div hidden={tab !== 'automations'} className="mb-6 max-w-3xl"><ClaimHealthCard state={state} setState={setState} flash={flash} /></div>}
+        {!mock && <div hidden={tab !== 'automations'} className="mb-6 grid max-w-3xl gap-6">{state.user.claimerActive && tab === 'automations' && <SelfClaimCard rootAddress={state.user.rootAddress} onClaimed={onSelfClaimed} />}<ClaimHealthCard state={state} setState={setState} flash={flash} /></div>}
         <div hidden={tab !== 'overview'}>
-          <div className="overview-grid">
+          {inSetup && <SetupFlow state={state} setState={setState} flash={flash} onDone={endSetup} />}
+          <div hidden={inSetup} className="overview-grid">
             <div className="grid min-w-0 content-start gap-6">
               {!mock && state.user.rootAddress && <RevoteCard rootAddress={state.user.rootAddress} hidden={campaignAsksVote} flash={flash} />}
               {!mock && (
@@ -935,10 +1073,10 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
                   onBuy={state.config.billsLive ? (amountNgn) => setPaying(amountNgn) : undefined}
                   onTurnOn={onProfile}
                   onAskingVote={setCampaignAsksVote}
+                  claim={state.user.claimerActive ? <SelfClaimCard bare rootAddress={state.user.rootAddress} onClaimed={onSelfClaimed} /> : null}
                 />
               )}
               <StreakBanner streak={state.campusStreak} />
-              {!mock && state.user.claimerActive && <SelfClaimCard rootAddress={state.user.rootAddress} onClaimed={async (text) => { flash(text); try { setState(await api<State>('/api/session')) } catch { /* the next refresh catches up */ } }} />}
               <BalanceBar state={state} onProfile={onProfile} onPay={state.config.billsLive ? () => setPaying(true) : undefined} />
               <section className="app-card">
                 <JarShelf jars={snap.jars} onEdit={setEditing} />

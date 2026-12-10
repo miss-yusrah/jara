@@ -9,7 +9,7 @@ const { parseEther } = require('viem')
 const directory = mkdtempSync(path.join(tmpdir(), 'jara-airtime-campaign-'))
 const HOUR = 3_600_000
 Object.assign(process.env, {
-  DATABASE_URL: `file:${directory}/test.db`, CHAIN_MODE: 'mock', TOPUP_PROVIDER: 'mock', GD_NGN_RATE: '0.2',
+  DATABASE_URL: `file:${directory}/test.db`, CHAIN_MODE: 'mock', TOPUP_PROVIDER: 'mock', GD_NGN_RATE: '0.2', AIRTIME_DAILY_WIN_PERCENT: '100',
   AIRTIME_CAMPAIGN_START_AT: String(Date.now() - HOUR), AIRTIME_CAMPAIGN_END_AT: String(Date.now() + 30 * 24 * HOUR),
 })
 const { db, run, atomic } = require('../src/lib/db.ts')
@@ -70,17 +70,45 @@ test('the welcome airtime is given once per GoodDollar identity, as airtime-only
   await assert.rejects(campaign.grantWelcome(await person({ connected: false })), (err) => err instanceof campaign.CampaignError && err.status === 403)
 })
 
+// The welcome ₦100, given in an earlier claim period, so the daily ₦50 can start.
+async function welcomedYesterday(user) {
+  await campaign.grantWelcome(user)
+  await run('UPDATE activity SET created_at = ? WHERE user_id = ? AND operation_id LIKE ?', [period.startsAt - 24 * HOUR, user.id, 'campaign-welcome:%'])
+}
+
+test('the daily ₦50 starts the claim period after the welcome ₦100', async () => {
+  const a = await person()
+  await claimedFromWallet(a)
+  assert.equal((await campaign.grantDailyIfClaimed(a)).added, false, 'nothing before the welcome airtime')
+  await campaign.grantWelcome(a)
+  assert.equal((await campaign.grantDailyIfClaimed(a)).added, false, 'not on the same day as the welcome')
+  let s = await campaign.campaignState(a)
+  assert.equal(s.dailyDone, false)
+  assert.equal(s.dailyFromTomorrow, true)
+  assert.equal(await airtime(a), WELCOME)
+
+  period = { id: `ubi-next-${Math.random()}`, startsAt: Date.now() + 1, endsAt: Date.now() + 24 * HOUR }
+  await new Promise((r) => setTimeout(r, 5))
+  s = await campaign.campaignState(a)
+  assert.equal(s.dailyFromTomorrow, false)
+  await claimedFromWallet(a)
+  assert.equal((await campaign.grantDailyIfClaimed(a)).added, true, 'the next day it comes')
+  assert.equal(await airtime(a), WELCOME + DAILY)
+})
+
 test('the daily ₦50 needs the person’s own claim this period, and comes once per identity per period', async () => {
   const a = await person()
+  await welcomedYesterday(a)
   assert.equal((await campaign.grantDailyIfClaimed(a)).added, false, 'nothing before they claim')
   const b = await person()
+  await welcomedYesterday(b)
   await claimedByJara(b)
   assert.equal((await campaign.grantDailyIfClaimed(b)).added, false, 'a claim Jara made for them doesn’t count')
 
   await claimedFromWallet(a)
   assert.equal((await campaign.grantDailyIfClaimed(a)).added, true)
   assert.equal((await campaign.grantDailyIfClaimed(a)).added, false)
-  assert.equal(await airtime(a), DAILY)
+  assert.equal(await airtime(a), WELCOME + DAILY)
   assert.equal((await campaign.campaignState(a)).dailyDone, true)
 
   const twin = await person({ root: a.rootAddress })
@@ -92,7 +120,23 @@ test('the daily ₦50 needs the person’s own claim this period, and comes once
   assert.equal((await campaign.campaignState(a)).dailyDone, false)
   await claimedFromWallet(a)
   assert.equal((await campaign.grantDailyIfClaimed(a)).added, true)
-  assert.equal(await airtime(a), DAILY * 2n)
+  assert.equal(await airtime(a), WELCOME + DAILY * 2n)
+})
+
+test('the daily spin: a losing spin adds nothing, says so, and can’t be spun again that period', async () => {
+  const a = await person()
+  await welcomedYesterday(a)
+  await claimedFromWallet(a)
+  process.env.AIRTIME_DAILY_WIN_PERCENT = '0'
+  try {
+    assert.deepEqual(await campaign.grantDailyIfClaimed(a), { added: false, gd: 0, spun: true })
+    const s = await campaign.campaignState(a)
+    assert.equal(s.dailyLost, true)
+    assert.equal(s.dailyDone, false)
+    process.env.AIRTIME_DAILY_WIN_PERCENT = '100'
+    assert.equal((await campaign.grantDailyIfClaimed(a)).added, false, 'the first spin stands')
+    assert.equal(await airtime(a), WELCOME)
+  } finally { process.env.AIRTIME_DAILY_WIN_PERCENT = '100' }
 })
 
 test('airtime credit pays for airtime and data, never Jara AI or electricity, and refunds go back to it', async () => {
