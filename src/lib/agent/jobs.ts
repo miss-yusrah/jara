@@ -1,7 +1,8 @@
 import { runPaidJob } from '../ai-tools'
 import { generateExamPaper } from '../exam-generator'
 import { EXAM_OPTIONS, EXAM_QUESTION_COUNT } from '../exam-paper'
-import { examRunId } from '../exams'
+import { examRunId, recentQuestionPrompts } from '../exams'
+import { getLanguage } from '../language'
 import { verificationExpiresAt } from '../chain'
 import { run } from '../db'
 import { serverConfig } from '../env'
@@ -138,7 +139,10 @@ export async function examDrill(user: User, jobs: AgentJobs): Promise<JobNotice 
     title: `Daily ${jobs.exam} drill: ${subject}`,
     input: `[agent] Daily ${jobs.exam} drill · ${subject} · ${left} days to go`,
     priceGd: DRILL_PRICE_GD,
-    produce: () => generateExamPaper(`${jobs.exam} ${subject} — Day ${dayN}. Mixed syllabus practice, ${left} days until the exam.`),
+    produce: async () => generateExamPaper({
+      topic: `${jobs.exam} ${subject}: daily drill, day ${dayN}`,
+      avoid: await recentQuestionPrompts(user.id), language: await getLanguage(user.id),
+    }),
   })
 
   if (res.ok) {

@@ -7,6 +7,7 @@ import { serverConfig } from './env'
 import { getJars, syncJars, withUserLock } from './jars'
 import { type User } from './users'
 import { creditWei } from './credit'
+import { getLanguage, languageRule, type Language } from './language'
 
 // AI helpers people pay for with the G$ they've gathered. Each use moves G$
 // from the user's AI jar to the treasury on Celo; the treasury funds the
@@ -15,7 +16,7 @@ import { creditWei } from './credit'
 /** Shared rules for every helper. */
 export const AI_BASE_PROMPT = [
   'You are Jara AI, a study and work assistant for young Nigerians, paid for with GoodDollar (G$).',
-  'Write in clear, simple English (Pidgin only if the user writes in Pidgin). Be warm but get to the point.',
+  'Be warm but get to the point.',
   'Format every answer in Markdown: a short title as "# Title", "## " section headings, bullet or numbered lists, **bold** for key terms, and tables when comparing things.',
   'Use Nigerian and African examples where they fit (naira, WAEC/JAMB/NECO, Nigerian universities, local businesses).',
   'Never invent statistics, quotes, citations, URLs, deadlines or people. If a number matters, say "check a current source". Only name books, reports or organisations you are confident exist.',
@@ -97,6 +98,11 @@ export const AI_TOOLS = {
   },
 } as const
 
+/** The full system prompt for one helper, in the student's chosen language. */
+export function helperPrompt(tool: AiToolId, language: Language): string {
+  return `${AI_BASE_PROMPT}\n\n${AI_TOOLS[tool].system}\n\n${languageRule(language, tool)}`
+}
+
 /** Follow-up questions in the same chat cost less than the first answer. */
 export const followUpPrice = (tool: keyof typeof AI_TOOLS) => Math.max(50, Math.round(AI_TOOLS[tool].priceGd / 3 / 10) * 10)
 
@@ -154,7 +160,7 @@ export async function runAiTool(user: User, tool: AiToolId, input: string, reque
     input: text,
     priceGd: spec.priceGd,
     produce: async () => {
-      const msg = await chat([{ role: 'system', content: `${AI_BASE_PROMPT}\n\n${spec.system}` }, { role: 'user', content: text }], [], spec.maxTokens)
+      const msg = await chat([{ role: 'system', content: helperPrompt(tool, await getLanguage(user.id)) }, { role: 'user', content: text }], [], spec.maxTokens)
       return msg.content
     },
   })

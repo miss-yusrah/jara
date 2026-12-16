@@ -10,6 +10,8 @@ import type { CampaignState } from '@/lib/airtime-campaign'
 import { COMMUNITY_LINKS } from '@/lib/airtime-campaign-dates'
 import { FlowVote } from './FlowVote'
 import { Icon } from './Icon'
+import { LanguageAsk, LanguageToggle } from './LanguageToggle'
+import type { Language } from '@/lib/language'
 
 // The free airtime campaign card (lib/airtime-campaign.ts): vote for Jara, join the community, then ₦100 once
 // (quick exam practice comes last and can wait), then ₦50
@@ -61,6 +63,8 @@ export function AirtimeCampaignCard({ rootAddress, savedPhone, claimerActive, re
   const [exam, setExam] = useState<string>('JAMB')
   const [subject, setSubject] = useState('')
   const [practiceLater, setPracticeLater] = useState(false)
+  /** English or Pidgin for the explanations; asked here if the person hasn't picked yet. */
+  const [lang, setLang] = useState<{ language: Language; chosen: boolean } | null>(null)
   // The community step comes before the ₦100 but is on trust: tapping any link (or "I've joined") moves on, on this device.
   // After the ₦100 the links stay on the card every day, for new and existing people alike.
   const [communityDone, setCommunityDone] = useState(true)
@@ -90,6 +94,10 @@ export function AirtimeCampaignCard({ rootAddress, savedPhone, claimerActive, re
   const practiceStep = Boolean(c && c.phase === 'live' && c.welcomeDone && !c.practiceDone && !practiceLater)
   const current: CampaignStep | null = !c ? null : voteStep ? 'vote' : communityStep ? 'community' : welcomeWaiting ? 'send' : practiceStep ? 'practice' : null
   useEffect(() => { if (c) onStep?.(current) }, [c, current, onStep])
+  useEffect(() => {
+    if (!practiceStep || lang) return
+    call<{ language: Language; chosen: boolean }>('/api/language').then(setLang).catch(() => setLang({ language: 'en', chosen: true }))
+  }, [practiceStep, lang])
 
   if (!c) return null
   const steps = c.voteRequired ? 3 : 2
@@ -199,8 +207,11 @@ export function AirtimeCampaignCard({ rootAddress, savedPhone, claimerActive, re
               </select>
               <input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={200} placeholder="Subject, e.g. Biology: genetics" aria-label="Subject" className={field} />
             </div>
+            {lang && (lang.chosen
+              ? <LanguageToggle value={lang.language} onChange={(language) => setLang({ language, chosen: true })} label="Explanations in" />
+              : <LanguageAsk title="Should Jara explain your answers in English or Pidgin?" note="Questions stay in exam English. You can change this any time." onChosen={(language) => setLang({ language, chosen: true })} />)}
             <div className="flex flex-wrap items-center gap-4">
-              <button onClick={startPractice} disabled={subject.trim().length < 3 || Boolean(busy)} className="app-button bg-forest text-cream hover:bg-forest-soft disabled:opacity-60">Start practice <Icon name="arrow" className="h-4 w-4" /></button>
+              <button onClick={startPractice} disabled={subject.trim().length < 3 || Boolean(busy) || !lang?.chosen} className="app-button bg-forest text-cream hover:bg-forest-soft disabled:opacity-60">Start practice <Icon name="arrow" className="h-4 w-4" /></button>
               <button onClick={() => setPracticeLater(true)} className="text-sm font-semibold text-ink/55 underline hover:text-forest">{guided ? 'Skip for now' : 'Later'}</button>
               {/funds|needs G\$/i.test(error) && <a href={`/app/exam?topic=${encodeURIComponent(subject.trim())}`} className="text-sm font-bold text-forest underline">Top up your AI jar →</a>}
             </div>

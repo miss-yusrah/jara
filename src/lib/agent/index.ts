@@ -13,6 +13,7 @@ import { chat, llmReachable, type ChatMessage, type ToolDef } from './llm'
 import { directIntent, fallbackIntent, type Intent } from './fallback'
 import { runAgent } from './routine'
 import { AI_TOOLS, isAiTool, runAiTool } from '../ai-tools'
+import { getLanguage, type Language } from '../language'
 import { rewardProgress } from '../rewards'
 import { DRILL_PRICE_GD, EXAMS, SCOUT_PRICE_GD, daysUntil, examDrill, getJobs, isExam, opportunityScout, parseSubjects, saveJobs, saveToChat, type Exam } from './jobs'
 
@@ -175,7 +176,7 @@ const TOOLS: ToolDef[] = [
   },
 ]
 
-function systemPrompt(user: User, snap: Snapshot): string {
+function systemPrompt(user: User, snap: Snapshot, language: Language = 'en'): string {
   const jars = snap.jars
     .map((j) => `${j.label}: ${formatNgn(j.balanceNgn)} of ${formatNgn(j.targetNgn)} (${j.pct}%)${j.autoPay ? ', auto-pay on' : ''}`)
     .join('; ')
@@ -186,7 +187,9 @@ function systemPrompt(user: User, snap: Snapshot): string {
       : 'You quietly handle three jobs: SAVE (claim daily G$ into jars),',
     'find REWARDS (G$ bonuses), and POWER THEIR AI: the user pays for AI helpers (research, assignment help, brainstorming, exam practice, CV, opportunities, side-hustle plans, content) with G$ from their AI jar.',
     'For assignments, help them understand and plan — never write the whole thing for them.',
-    'Talk like a warm Nigerian friend: short, simple English; understand Pidgin and reply in Pidgin if the user writes Pidgin.',
+    language === 'pcm'
+      ? 'Talk like a warm Nigerian friend. This user chose Nigerian Pidgin: always reply in natural Pidgin (for example "wetin", "dey", "no be", "make you"), even when they write in English. Keep names, amounts and dates exactly as they are.'
+      : 'Talk like a warm Nigerian friend: short, simple English; understand Pidgin and reply in Pidgin if the user writes Pidgin.',
     'Never use crypto jargon (no "wallet", "token", "gas", "blockchain") unless the user asks. Say "your jar" and "G$".',
     serverConfig().billsLive
       ? 'Always use propose_bill for payments — never claim something is paid until the system confirms it.'
@@ -622,7 +625,7 @@ async function respond(user: User, text: string): Promise<AgentReply> {
 }
 
 async function llmRespond(user: User, text: string, snap: Snapshot): Promise<AgentReply> {
-  const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(user, snap) }, ...(await history(user.id))]
+  const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(user, snap, await getLanguage(user.id)) }, ...(await history(user.id))]
   if (messages[messages.length - 1]?.content !== text) messages.push({ role: 'user', content: text })
   const out: ToolOut = {}
   const results: string[] = []

@@ -18,8 +18,12 @@ export type IconName =
   | 'alert'
   | 'coins'
   | 'menu'
+  | 'book'
+  | 'download'
 
 const PATHS: Record<IconName, React.ReactNode> = {
+  book: <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5v-15ZM4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5M8 7.5h8" />,
+  download: <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />,
   jar: (
     <>
       <rect x="7" y="2.5" width="10" height="3.5" rx="1" />

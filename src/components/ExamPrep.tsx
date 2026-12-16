@@ -6,13 +6,20 @@ import { useEffect, useRef, useState } from 'react'
 import { clientRequest } from '@/lib/client-request'
 import { readApiResponse, responseMessage } from '@/lib/api-response'
 import { EXAM_OPTIONS, type ExamSession, type ExamSize } from '@/lib/exam-paper'
+import type { ExamProgress } from '@/lib/exam-results'
+import type { Language } from '@/lib/language'
+import { LanguageAsk, LanguageToggle } from './LanguageToggle'
 
 type Home = {
   connected: boolean; balanceGd: number; creditGd?: number; priceGd: number; questionCount: number
   sizes?: Record<ExamSize, { questions: number; priceGd: number }>
   movable?: { kind: string; label: string; balanceGd: number }[]
   inviteLink?: string
-  sessions: { id: number; title: string; count: number; answered: number; submitted: boolean }[]
+  sessions: { id: number; title: string; count: number; answered: number; submitted: boolean; score?: number | null }[]
+  progress?: ExamProgress
+  language?: Language
+  languageChosen?: boolean
+  materialMax?: number
 }
 const primary = 'rounded-xl bg-forest px-6 py-3 font-bold text-white disabled:opacity-40'
 const secondary = 'rounded-xl border border-forest/20 bg-white px-5 py-3 font-semibold disabled:opacity-40'
@@ -28,6 +35,9 @@ export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | nu
   const [session, setSession] = useState<ExamSession | null>(null)
   const [exam, setExam] = useState<string>('JAMB')
   const [topic, setTopic] = useState(initialTopic)
+  const [material, setMaterial] = useState('')
+  const [language, setLanguage] = useState<Language>('en')
+  const [languageChosen, setLanguageChosen] = useState(true)
   const [size, setSize] = useState<ExamSize>('quick')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -43,8 +53,9 @@ export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | nu
     try {
       const draft = JSON.parse(sessionStorage.getItem('jara:exam-draft') || 'null')
       if (!initialTopic && draft && typeof draft.topic === 'string' && typeof draft.exam === 'string') { setTopic(draft.topic); setExam(draft.exam) }
+      if (draft && typeof draft.material === 'string') setMaterial(draft.material)
     } catch { /* Draft storage is optional. */ }
-      setHome(h); setSession(s); setSaved(Boolean(s))
+      setHome(h); setSession(s); setSaved(Boolean(s)); if (h.language) setLanguage(h.language); setLanguageChosen(h.languageChosen !== false)
     } })
       .catch((e) => { if (active) setError(responseMessage(e)) })
       .finally(() => { if (active) setLoading(false) })
@@ -78,10 +89,11 @@ export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | nu
     if (lock.current || !home) return
     lock.current = true; setBusy(true); setError('')
     const input = `${exam}: ${topic.trim()}`
-    try { sessionStorage.setItem('jara:exam-draft', JSON.stringify({ exam, topic })) } catch { /* Private browsing. */ }
-    const payment = clientRequest('exam', input)
+    const notes = material.trim() || undefined
+    try { sessionStorage.setItem('jara:exam-draft', JSON.stringify({ exam, topic, material })) } catch { /* Private browsing. */ }
+    const payment = clientRequest('exam', notes ? { input, notes } : input)
     try {
-      const result = await request<{ id: number }>('/api/exams', { method: 'POST', body: JSON.stringify({ topic: input, requestId: payment.id, size }) })
+      const result = await request<{ id: number }>('/api/exams', { method: 'POST', body: JSON.stringify({ topic: input, requestId: payment.id, size, material: notes }) })
       // Keep the payment identity until the purchased session has opened successfully.
       const next = await request<ExamSession>(`/api/exams/${result.id}`)
       payment.finish(); setSession(next); setSaved(true)
@@ -139,6 +151,7 @@ export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | nu
     <header className="flex min-h-20 flex-wrap items-center justify-between gap-3 border-b border-forest/10 bg-white px-5 py-4 sm:px-10">
       <button disabled={busy} onClick={() => void newPractice()} className="text-xl font-black tracking-tight">jara<span className="text-mandarin">.</span> <span className="ml-2 text-sm font-medium text-forest/70">Exam prep</span></button>
       <div className="flex items-center gap-3">
+        <Link href="/app/library" className="hidden text-sm font-semibold sm:block">Study library</Link>
         <button type="button" className="hidden text-sm font-semibold sm:block" onClick={() => {
           if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
           else void document.documentElement.requestFullscreen?.().catch(() => {})
@@ -166,20 +179,32 @@ export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | nu
           </fieldset>
           <label className="block font-semibold">Exam<select value={exam} disabled={busy} onChange={(e) => setExam(e.target.value)} className="mt-2 block w-full rounded-xl border border-forest/20 bg-white p-3">{EXAM_OPTIONS.map((e) => <option key={e}>{e}</option>)}</select></label>
           <label className="block font-semibold">Subjects or topics<textarea required minLength={3} maxLength={900} value={topic} disabled={busy} onChange={(e) => setTopic(e.target.value)} placeholder="e.g. Biology: cells, genetics and ecology" className="mt-2 block min-h-28 w-full rounded-xl border border-forest/20 p-3 font-normal" /></label>
-          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-forest/10 pt-5"><div><p className="font-bold">G$ {pick.priceGd} for this paper</p><p className="mt-1 text-sm text-forest/60">AI jar: G$ {home.balanceGd.toLocaleString(undefined, { maximumFractionDigits: 2 })}{home.creditGd ? ` + G$ ${home.creditGd.toLocaleString(undefined, { maximumFractionDigits: 2 })} Jara credit` : ''} · Resume and retake free</p></div><button className={primary} disabled={busy || !home.connected || shortfall > 0}>{busy ? `Preparing ${pick.questions} questions…` : 'Start practice'}</button></div>
+          <p className="-mt-2 text-sm text-forest/60">Just the subject (like “Chemistry”) gives a paper spread across the whole syllabus. Name topics to focus on them.</p>
+          <details open={Boolean(material)} className="rounded-2xl border border-forest/10 p-4">
+            <summary className="cursor-pointer font-semibold">Make it from your notes <span className="font-normal text-forest/60">(optional)</span></summary>
+            <label className="mt-3 block text-sm text-forest/70">Paste your class notes, course outline or past questions. Your paper will test what they cover.
+              <textarea maxLength={home.materialMax ?? 6000} value={material} disabled={busy} onChange={(e) => setMaterial(e.target.value)} placeholder="Paste notes here" className="mt-2 block min-h-32 w-full rounded-xl border border-forest/20 p-3 text-base text-ink" />
+            </label>
+            {material && <p className="mt-1 text-right text-xs text-forest/50">{material.length.toLocaleString()} / {(home.materialMax ?? 6000).toLocaleString()}</p>}
+          </details>
+          {languageChosen
+            ? <LanguageToggle value={language} onChange={(l) => { setLanguage(l); setLanguageChosen(true) }} label="Explanations in" />
+            : <LanguageAsk title="Before you start: should Jara explain your answers in English or Pidgin?" note="Questions stay in exam English. You can change this any time." onChosen={(l) => { setLanguage(l); setLanguageChosen(true) }} />}
+          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-forest/10 pt-5"><div><p className="font-bold">G$ {pick.priceGd} for this paper</p><p className="mt-1 text-sm text-forest/60">AI jar: G$ {home.balanceGd.toLocaleString(undefined, { maximumFractionDigits: 2 })}{home.creditGd ? ` + G$ ${home.creditGd.toLocaleString(undefined, { maximumFractionDigits: 2 })} Jara credit` : ''} · Resume and retake free</p></div><button className={primary} disabled={busy || !home.connected || shortfall > 0 || !languageChosen}>{busy ? `Preparing ${pick.questions} questions…` : 'Start practice'}</button></div>
           {home.connected && shortfall > 0 && source && <button type="button" disabled={busy} onClick={() => void topUpAiJar(shortfall, source.kind)} className={`${secondary} w-full`}>Move G$ {Math.ceil(shortfall)} from {source.label} to your AI jar</button>}
           {busy && <p role="status" className="text-sm text-forest/70">Preparing and checking your complete paper. This may take a minute.</p>}
           {(!home.connected || (shortfall > 0 && !source)) && <p className="text-sm"><Link className="font-semibold underline" href="/app">{!home.connected ? 'Connect your account' : 'Claim your daily G$'}</Link> to start a new practice.</p>}
           <p className="text-xs text-forest/50">AI-generated practice questions, not an official exam paper.</p>
         </form>
-        {home.sessions.length > 0 && <section className="mt-10"><h2 className="mb-4 text-xl font-bold">Your practice sessions</h2><div className="space-y-3">{home.sessions.map((s) => <button key={s.id} disabled={busy} onClick={() => void open(s.id)} className="flex w-full items-center justify-between gap-4 rounded-2xl border border-forest/10 bg-white p-5 text-left"><div className="min-w-0"><p className="break-words font-semibold">{s.title}</p><p className="mt-1 text-sm text-forest/60">{s.submitted ? 'Completed' : `${s.answered} of ${s.count} answered`}</p></div><span className="shrink-0 text-sm font-bold">{s.submitted ? 'Results' : 'Resume'} →</span></button>)}</div></section>}
+        {home.progress && home.progress.completed > 0 && <ProgressCard progress={home.progress} onPractise={(t) => { setTopic(t); setMaterial(''); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />}
+        {home.sessions.length > 0 && <section className="mt-10"><h2 className="mb-4 text-xl font-bold">Your practice sessions</h2><div className="space-y-3">{home.sessions.map((s) => <button key={s.id} disabled={busy} onClick={() => void open(s.id)} className="flex w-full items-center justify-between gap-4 rounded-2xl border border-forest/10 bg-white p-5 text-left"><div className="min-w-0"><p className="break-words font-semibold">{s.title}</p><p className="mt-1 text-sm text-forest/60">{s.submitted ? (s.score != null ? `Completed · ${s.score}/${s.count} (${Math.round(s.score / s.count * 100)}%)` : 'Completed') : `${s.answered} of ${s.count} answered`}</p></div><span className="shrink-0 text-sm font-bold">{s.submitted ? 'Results' : 'Resume'} →</span></button>)}</div></section>}
       </> : session.submitted ? <>
         <p className="text-sm font-bold uppercase tracking-widest text-forest/60">Practice complete</p>
         <h1 ref={heading} tabIndex={-1} className="mt-4 text-5xl font-bold">{session.score} <span className="text-2xl text-forest/50">/ {count}</span></h1>
         <p className="mt-3 text-xl">{Math.round((session.score ?? 0) / count * 100)}% correct</p>
         <p className="mt-3 break-words text-forest/65">{session.title}</p>
         <a className={`${secondary} mt-5 inline-block`} target="_blank" rel="noreferrer" href={`https://wa.me/?text=${encodeURIComponent(`I just scored ${session.score}/${count} on my ${session.title.slice(0, 60)} practice on Jara 🔥 Jara gives you free G$ every day and uses it to help you pass your exams.${home?.inviteLink ? ` Try it: ${home.inviteLink}` : ' usejara.xyz'}`)}`}>Share my score on WhatsApp</a>
-        <div className="my-7 flex flex-wrap gap-3"><button className={primary} disabled={busy} onClick={() => void save(0, { restart: true })}>Try again · free</button><button className={secondary} disabled={busy} onClick={() => void newPractice()}>New practice</button></div>
+        <div className="my-7 flex flex-wrap gap-3"><button className={primary} disabled={busy} onClick={() => void save(0, { restart: true })}>Try again · free</button><button className={secondary} disabled={busy} onClick={() => void newPractice()}>New practice</button><a className={secondary} href={`/api/exams/${session.id}/pdf`}>Download PDF</a></div>
         <h2 className="mb-5 text-2xl font-bold">Review your answers</h2>
         <div className="space-y-5">{session.review?.map((q, i) => {
           const correct = session.answers[i] === q.correctOption
@@ -197,4 +222,46 @@ export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | nu
       </>}
     </main>
   </div>
+}
+
+function ProgressCard({ progress: p, onPractise }: { progress: ExamProgress; onPractise: (topic: string) => void }) {
+  const weak = p.topics.filter((t) => t.pct < 70).slice(0, 3)
+  const strong = [...p.topics].reverse().filter((t) => t.pct >= 70).slice(0, 3)
+  return (
+    <section className="mt-10 rounded-3xl border border-forest/10 bg-white p-6 sm:p-8" aria-labelledby="progress-title">
+      <h2 id="progress-title" className="text-xl font-bold">Your progress</h2>
+      <dl className="mt-5 grid grid-cols-3 gap-3">
+        <div className="rounded-2xl bg-forest/5 p-4"><dt className="text-sm text-forest/60">Papers finished</dt><dd className="mt-1 text-3xl font-bold tabular-nums">{p.completed}</dd></div>
+        <div className="rounded-2xl bg-forest/5 p-4"><dt className="text-sm text-forest/60">Average score</dt><dd className="mt-1 text-3xl font-bold tabular-nums">{p.averagePct}%</dd></div>
+        <div className="rounded-2xl bg-forest/5 p-4"><dt className="text-sm text-forest/60">Best score</dt><dd className="mt-1 text-3xl font-bold tabular-nums">{p.bestPct}%</dd></div>
+      </dl>
+      {p.changePct !== null && (
+        <p className="mt-4 font-semibold">{p.changePct > 0 ? `Up ${p.changePct} points since your first paper. Keep going!` : p.changePct < 0 ? `Down ${-p.changePct} points from your first paper. A little practice on your weak topics will help.` : 'Same score as your first paper. Try a weak topic next.'}</p>
+      )}
+      {p.recent.length > 1 && (
+        <div className="mt-6">
+          <p className="text-sm font-semibold text-forest/70">Your last {p.recent.length} scores, oldest first</p>
+          <ol className="mt-3 flex h-32 items-end gap-2 border-b border-forest/15">
+            {p.recent.map((r, i) => (
+              <li key={`${r.at}-${i}`} className="flex h-full flex-1 flex-col items-center justify-end gap-1" title={`${r.title}: ${r.pct}%`}>
+                <span className="text-xs font-bold tabular-nums">{r.pct}%</span>
+                <span className="w-full max-w-10 rounded-t-md bg-forest" style={{ height: `${Math.max(r.pct, 3)}%` }} aria-hidden="true" />
+                <span className="sr-only">{r.title}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {(weak.length > 0 || strong.length > 0) && (
+        <div className="mt-6 grid gap-4 sm:grid-cols-2">
+          {weak.length > 0 && <div><p className="text-sm font-semibold text-forest/70">Needs practice</p><ul className="mt-2 space-y-2">{weak.map((t) => (
+            <li key={t.topic}><button type="button" onClick={() => onPractise(t.topic)} className="flex w-full items-center justify-between gap-3 rounded-xl border border-forest/10 px-4 py-2.5 text-left"><span className="break-words">{t.topic}</span><span className="shrink-0 text-sm font-bold tabular-nums">{t.pct}% · Practise →</span></button></li>
+          ))}</ul>{weak.length > 1 && <button type="button" onClick={() => onPractise(weak.map((t) => t.topic).join(', '))} className="mt-3 w-full rounded-xl bg-forest px-4 py-2.5 text-sm font-bold text-white">Practise all {weak.length} weak topics →</button>}</div>}
+          {strong.length > 0 && <div><p className="text-sm font-semibold text-forest/70">Strongest topics</p><ul className="mt-2 space-y-2">{strong.map((t) => (
+            <li key={t.topic} className="flex items-center justify-between gap-3 rounded-xl bg-forest/5 px-4 py-2.5"><span className="break-words">{t.topic}</span><span className="shrink-0 text-sm font-bold tabular-nums">{t.pct}%</span></li>
+          ))}</ul></div>}
+        </div>
+      )}
+    </section>
+  )
 }

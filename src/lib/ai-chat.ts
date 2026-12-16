@@ -3,7 +3,8 @@ import { jarSpendable } from './jars'
 import { randomBytes } from 'node:crypto'
 import { formatEther, parseEther } from 'viem'
 import { chatStream, llmReachable, type ChatMessage } from './agent/llm'
-import { AI_BASE_PROMPT, AI_TOOLS, followUpPrice, type AiToolId } from './ai-tools'
+import { AI_TOOLS, followUpPrice, helperPrompt, type AiToolId } from './ai-tools'
+import { getLanguage } from './language'
 import { PaymentFailedError, spendGd } from './spend'
 import { moneyRequest } from './money-request'
 import { atomic, run } from './db'
@@ -136,7 +137,7 @@ export async function* sendChat(user: User, input: { requestId: string; chatId?:
         push({ t: 'delta', v: data.answer })
       } else {
         const messages: ChatMessage[] = [
-          { role: 'system', content: `${AI_BASE_PROMPT}\n\n${AI_TOOLS[data.tool].system}` },
+          { role: 'system', content: helperPrompt(data.tool, await getLanguage(user.id)) },
           ...data.history.slice(-12).map((m) => ({ role: m.role, content: m.content })),
           { role: 'user', content: data.text },
         ]
