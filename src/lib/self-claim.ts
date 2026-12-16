@@ -2,7 +2,6 @@ import { encodeFunctionData, formatEther, getAddress, parseAbi, parseEther, pars
 import { SPONSORED_CALL_CAP, entitlement, publicClient, sponsorWalletCall, ubiClaimPeriod } from './chain'
 import { run } from './db'
 import { serverConfig } from './env'
-import { campaignPhase } from './airtime-campaign'
 import { syncJars, withUserLock } from './jars'
 import { getUserById, type User } from './users'
 
@@ -21,8 +20,13 @@ export const dailyClaimAbi = parseAbi([
   'event SelfClaimed(address indexed owner, address indexed claimer, uint256 amount)',
 ])
 
-/** Hours Jara leaves each claim to the person while the airtime campaign runs (periods are 24 hours). */
-export const CAMPAIGN_WINDOW_HOURS = 20
+/**
+ * Hours Jara leaves each claim period to the person before claiming for them (periods are 24 hours).
+ * 20.5 leaves the person most of the day (until 09:30 Lagos; the day resets at 13:00) and still gives
+ * the hourly claims job (scripts/claims-cron.mjs, at :05) three runs before the reset: one run can't
+ * claim for ~200 people, so a later window would let some of them lose that day's G$.
+ */
+export const SELF_CLAIM_HOURS = 20.5
 
 /** One-off G$ bonus for the first claim someone makes from their own wallet (paid by rewards.ts). */
 export const FIRST_SELF_CLAIM_BONUS_GD = 100
@@ -63,9 +67,10 @@ export function selfClaimConfig() {
   const live = cfg.chain.mode === 'celo'
   return {
     contract: live && /^0x[0-9a-fA-F]{40}$/.test(contract) ? (getAddress(contract) as Address) : null,
-    // During the airtime campaign the daily ₦50 needs the person's own claim, so Jara waits most of
-    // the day (CAMPAIGN_WINDOW_HOURS) before claiming for anyone who hasn't.
-    windowMs: Math.max(0, cfg.selfClaim.windowHours, cfg.selfClaim.windowHours > 0 && campaignPhase() === 'live' ? CAMPAIGN_WINDOW_HOURS : 0) * 3_600_000,
+    // Only the person's own claim counts (daily airtime, bounties, GoodDollar's active users), so with
+    // self-claim on Jara waits until just before the period ends (SELF_CLAIM_HOURS) to claim for them.
+    // SELF_CLAIM_WINDOW_HOURS=0 switches the wait off.
+    windowMs: (cfg.selfClaim.windowHours > 0 ? Math.max(cfg.selfClaim.windowHours, SELF_CLAIM_HOURS) : 0) * 3_600_000,
     gasCapWei: parseEther(String(Math.max(0, cfg.selfClaim.gasCapCelo))),
   }
 }

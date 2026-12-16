@@ -1449,7 +1449,9 @@ function ClaimHealthCard({ state, setState, flash }: { state: State; setState: (
     <div className="mt-3 flex flex-wrap items-center gap-3">
       {health?.status === 'reconnect' && <WalletActionButton disabled={busy} label={busy ? 'Finish in your wallet…' : 'Reconnect daily claims'} onProvider={reconnect} onError={(err) => setError(walletErrorMessage(err))} />}
       {health?.status === 'verify' && state.user.rootAddress && <RenewVerificationButton rootAddress={state.user.rootAddress} />}
-      {health?.status === 'ready' && <button className="app-button bg-forest text-cream" disabled={busy} onClick={async () => {
+      {/* With a claim contract, the Claim card above is the way to claim: it's the person's own transaction.
+          A server claim here would use up their claim for the period without counting for them. */}
+      {health?.status === 'ready' && !state.user.claimerActive && <button className="app-button bg-forest text-cream" disabled={busy} onClick={async () => {
         setBusy(true); setError(null)
         try {
           const result = await api<{ message: string; state: State }>('/api/claim', {})

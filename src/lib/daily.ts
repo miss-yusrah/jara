@@ -75,11 +75,18 @@ export async function runDaily(user: User, opts: { force?: boolean; scheduled?: 
     let streak = user.streak
     const lines: string[] = []
 
-    const holdUntil = opts.scheduled && live && period && !recorded ? selfClaimHoldUntil(user, period) : null
+    // Inside the self-claim window Jara never claims for the person, whoever asks: the schedule, the
+    // "Claim now" button, "Run now" or the Telegram agent. A treasury claim would use up their claim
+    // for the period, and only a claim from their own wallet counts (the daily airtime, bounties and
+    // GoodDollar's active-user metrics). Only onboarding's first claim passes `force`.
+    const holdUntil = !opts.force && live && period && !recorded ? selfClaimHoldUntil(user, period) : null
     await withUserLock(user.id, async () => {
       if (holdUntil && Date.now() < holdUntil) {
         claimStatus = 'self_claim_window'
-        claimMessage = `Claim today's G$ yourself in Jara. If you don't, I'll claim it for you after ${new Date(holdUntil).toLocaleTimeString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' })}.`
+        const after = new Date(holdUntil).toLocaleTimeString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' })
+        claimMessage = opts.scheduled
+          ? `Claim today's G$ yourself in Jara. If you don't, I'll claim it for you after ${after}.`
+          : `Claim today's G$ yourself: open Jara, tap Claim and approve in your wallet (${serverConfig().appUrl}/app). If you don't, I'll claim it for you after ${after}.`
       } else if (live ? !recorded : user.lastClaimDay !== today) {
         let result: Awaited<ReturnType<typeof claimUbi>> = null
         let gasLow = false

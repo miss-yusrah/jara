@@ -230,10 +230,10 @@ test('the campaign has dates, stops when the treasury can’t cover it, and hold
     flowstate.readFlowSnapshot = async () => snapshot({ votingPower: 20n, votes: [{ recipient: JARA, amount: 20n }] })
     assert.equal((await campaign.grantWelcome(voter)).added, true)
     assert.equal((await campaign.campaignState(voter)).voteRequired, false)
-    // While it runs, Jara waits 20 hours before claiming for someone, so they can claim themselves.
-    assert.equal(selfClaim.selfClaimConfig().windowMs, selfClaim.CAMPAIGN_WINDOW_HOURS * HOUR)
+    // Jara waits until just before the period ends before claiming for someone, during the campaign and after.
+    assert.equal(selfClaim.selfClaimConfig().windowMs, selfClaim.SELF_CLAIM_HOURS * HOUR)
     process.env.AIRTIME_CAMPAIGN_END_AT = String(Date.now() - 1000)
-    assert.equal(selfClaim.selfClaimConfig().windowMs, 12 * HOUR)
+    assert.equal(selfClaim.selfClaimConfig().windowMs, selfClaim.SELF_CLAIM_HOURS * HOUR)
   } finally {
     chain.gdBalance = realBalance
     flowstate.readFlowSnapshot = realSnapshot

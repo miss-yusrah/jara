@@ -73,7 +73,7 @@ test('Telegram reminders go only while today’s claim is theirs, at most twice,
 
   // Before the period has been open 30 minutes, and in the last hour before Jara claims: nothing.
   await nudges.sendSelfClaimNudges(period.startsAt + 10 * 60_000, send)
-  await nudges.sendSelfClaimNudges(period.startsAt + 11.5 * HOUR, send)
+  await nudges.sendSelfClaimNudges(period.startsAt + 20 * HOUR, send)
   assert.equal(messages.length, 0)
 
   const now = Date.now()
