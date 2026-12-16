@@ -3,12 +3,14 @@ import { run } from '@/lib/db'
 import { streakStats } from '@/lib/streak/service'
 import { creditTotals } from '@/lib/credit'
 import { campaignTotals } from '@/lib/airtime-campaign'
+import { backfillExamResults } from '@/lib/exam-results'
 
 export const dynamic = 'force-dynamic'
 
 // Public numbers for the GoodBuilders shared dashboard: users, transactions, G$ activity.
 export async function GET() {
-  const [users, connected, acts, campusStreak, jaraCredit, airtimeCampaign, exams] = await Promise.all([
+  await backfillExamResults().catch(() => {})
+  const [users, connected, acts, campusStreak, jaraCredit, airtimeCampaign, exams, results, notes, pidgin] = await Promise.all([
     run('SELECT COUNT(*) AS n FROM users'),
     run('SELECT COUNT(*) AS n FROM users WHERE connected = 1'),
     run(`SELECT type, COUNT(*) AS n, COALESCE(SUM(CAST(amount_wei AS REAL)), 0) AS wei, COALESCE(SUM(amount_ngn), 0) AS ngn
@@ -17,7 +19,11 @@ export async function GET() {
     creditTotals().catch(() => null),
     campaignTotals().catch(() => null),
     run("SELECT COUNT(*) AS papers, COUNT(DISTINCT user_id) AS people FROM ai_runs WHERE tool = 'exam' AND demo = 0"),
+    run('SELECT COUNT(*) AS n, COALESCE(SUM(score), 0) AS score, COALESCE(SUM(total), 0) AS total FROM exam_results'),
+    run('SELECT COUNT(*) AS n, COUNT(DISTINCT user_id) AS people FROM notes'),
+    run("SELECT COUNT(*) AS n FROM users WHERE language = 'pcm'"),
   ])
+  const answered = Number(results.rows[0].total)
   const byType = Object.fromEntries(
     acts.rows.map((r) => [r.type as string, { count: Number(r.n), gd: Math.round(Number(r.wei) / 1e18), ngn: Number(r.ngn) }]),
   )
@@ -36,7 +42,12 @@ export async function GET() {
     jaraCredit,
     // Free airtime campaign: welcome gifts, daily gifts (each after a claim from the person's own wallet).
     airtimeCampaign,
-    // Exam practice papers bought from the AI jar, and by how many people.
-    examPractice: { papers: Number(exams.rows[0].papers), people: Number(exams.rows[0].people) },
+    // Exam practice papers bought from the AI jar, by how many people; finished papers and their average score.
+    examPractice: {
+      papers: Number(exams.rows[0].papers), people: Number(exams.rows[0].people),
+      finished: Number(results.rows[0].n), averageScorePct: answered > 0 ? Math.round(Number(results.rows[0].score) / answered * 100) : null,
+    },
+    // Study library: notes kept and by how many people; people who chose Pidgin for every helper.
+    studyLibrary: { notes: Number(notes.rows[0].n), people: Number(notes.rows[0].people), pidginUsers: Number(pidgin.rows[0].n) },
   })
 }

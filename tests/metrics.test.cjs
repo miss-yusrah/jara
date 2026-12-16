@@ -37,6 +37,9 @@ test('public metrics count completed activity only, by kind, and never expose pe
   assert.deepEqual(m.data, { count: 1, gd: 400, ngn: 600, people: 1 })
   assert.deepEqual(m.cashouts, { count: 1, ngn: 3200, people: 1 })
   assert.deepEqual(m.topups, { count: 1, ngn: 5000, people: 1 })
+  // Exam practice: no papers yet, and no average score to show.
+  assert.deepEqual(m.exams, { papers: 0, students: 0, thisWeek: 0, finished: 0, finishedBy: 0, averagePct: null })
+  assert.deepEqual(m.library, { notes: 0, savedAnswers: 0, students: 0, pidgin: 0 })
   // Circulation: completed G$ movements only (claims 180 + bills 600); cash outs and failed or zero rows don't count.
   assert.equal(m.circulation.gd, 780)
   assert.equal(m.circulation.movements, 5)
