@@ -87,7 +87,7 @@ async function post(req: Request) {
       if (!mock && (fresh.claimerAddress || serverConfig().chain.claimerFactory || fresh.agentKeyEnc === 'keyless')) {
         try {
           fresh = await activateClaimer(fresh, body)
-          await runDaily(fresh).catch((err) => console.warn('[onboard] first keyless claim deferred', err instanceof Error ? err.message : 'error'))
+          await runDaily(fresh, { force: true }).catch((err) => console.warn('[onboard] first keyless claim deferred', err instanceof Error ? err.message : 'error'))
           return NextResponse.json(await userState(fresh))
         } catch (err) { return bad(err instanceof Error ? err.message : 'Could not activate keyless claims.') }
       }
@@ -106,7 +106,7 @@ async function post(req: Request) {
         await updateUser(user.id, { connected: true })
         await logActivity(user.id, { type: 'move', title: 'Jara connected to your GoodDollar account 🎉' })
         // First claim right away so new people can use Jara AI immediately.
-        await runDaily((await getUserById(user.id))!).catch((err) => console.warn('[onboard] first claim failed', err))
+        await runDaily((await getUserById(user.id))!, { force: true }).catch((err) => console.warn('[onboard] first claim failed', err))
       }
       return NextResponse.json(await userState((await getUserById(user.id))!))
     }
