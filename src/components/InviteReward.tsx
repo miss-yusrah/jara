@@ -15,8 +15,7 @@ export type InviteRewardState = {
   rewardNgn: number
   rewardGd: number | null
   verifiedFriends: number
-  waiting?: { name: string; selfClaimDays: number }[]
-  activeClaimDays?: number
+  waiting?: { name: string }[]
   towardNext: number
   sending: Paid[]
   sent: Paid[]
@@ -47,7 +46,6 @@ export function InviteReward({ reward, name, userId, wallet, flash, onPay }: {
   const first = name?.split(' ')[0]
   const totalPaid = reward.sent.length + reward.earlier
   const waiting = reward.waiting ?? []
-  const days = reward.activeClaimDays ?? 3
 
   return (
     <>
@@ -92,16 +90,16 @@ export function InviteReward({ reward, name, userId, wallet, flash, onPay }: {
           {nextAt - invited} more to reach {nextAt}, and {invited > 0 ? `your next ${prize}` : 'it'} lands in your wallet automatically. Every {goal} active friends earns one.
         </p>
         <p className="mt-2 text-xs text-ink/55">
-          A friend counts once they’ve verified and either claimed their G$ themselves on {days} different days or paid for anything in Jara, like a quick exam practice.
+          A friend counts once they’ve verified and bought anything in Jara. Sending their free ₦100 welcome airtime counts.
         </p>
         {waiting.length > 0 && (
           <div className="mt-3 border-t border-ink/10 pt-3">
-            <p className="text-xs font-bold text-ink/60">Almost there: remind them to open Jara and tap Claim</p>
+            <p className="text-xs font-bold text-ink/60">Almost there: remind them to open Jara and send their free ₦100 airtime</p>
             <ul className="mt-1.5 grid gap-1">
               {waiting.slice(0, 8).map((f, i) => (
                 <li key={i} className="flex justify-between gap-3 text-xs">
                   <span className="truncate font-semibold">{f.name}</span>
-                  <span className="shrink-0 text-ink/55">claimed {f.selfClaimDays} of {days} days</span>
+                  <span className="shrink-0 text-ink/55">verified, nothing bought yet</span>
                 </li>
               ))}
             </ul>

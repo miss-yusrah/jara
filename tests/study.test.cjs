@@ -183,4 +183,26 @@ test('PDF exports: a whole chat, and a paper whose answers appear only after it 
   }
 })
 
+test('a finished practice paper saves to the study library in one tap, once, with no AI; the last subject is remembered', async () => {
+  const user = await fixture()
+  const calls = []
+  llm.chat = recordingLLM(calls)
+  const { lastExamTopic } = require('../src/lib/exams.ts')
+  assert.equal(await lastExamTopic(user.id), null)
+  const { id } = await createExam(user, 'JAMB: Chemistry', 'note-paper', 'quick')
+  assert.equal(await lastExamTopic(user.id), 'JAMB: Chemistry')
+  await assert.rejects(notes.noteFromExam(user.id, id), /Finish the practice first/)
+  const session = await getExamSession(user.id, id)
+  await saveExamSession(user.id, id, { revision: session.revision, answers: [0, 0, 0, 1, 0], currentQuestion: 4, submit: true })
+  const before = calls.length
+  const note = await notes.noteFromExam(user.id, id)
+  assert.equal(calls.length, before, 'saving uses no AI')
+  assert.equal(note.source, `exam:${id}`)
+  assert.match(note.title, /Chemistry · 4\/5$/)
+  assert.match(note.body, /Respiration happens in the mitochondrion/)
+  assert.equal((await notes.noteFromExam(user.id, id)).id, note.id, 'saving again opens the same note')
+  const other = await fixture()
+  await assert.rejects(notes.noteFromExam(other.id, id), /not found/)
+})
+
 after(async () => { (await db()).close(); rmSync(directory, { recursive: true, force: true }) })

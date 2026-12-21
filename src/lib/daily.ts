@@ -7,7 +7,7 @@ import { authorizedUser, WalletLinkError } from './wallet-authorization'
 import { forwardToOwner, spendMode } from './spend'
 import { serverConfig } from './env'
 import { snapshot, syncJars, withUserLock } from './jars'
-import { listConnectedUsers, logActivity, type User } from './users'
+import { awayDays, awayFromJara, listConnectedUsers, logActivity, type User } from './users'
 import { agentKey } from './wallets'
 import { claimViaContract, rewardDestination } from './claimers'
 import { selfClaimHoldUntil } from './self-claim'
@@ -20,7 +20,7 @@ export function lagosDay(offsetDays = 0): string {
 const gd = (wei: bigint) => `G$ ${Number(formatEther(wei)).toLocaleString('en-US', { maximumFractionDigits: 0 })}`
 
 export interface DailyResult {
-  claimStatus: 'claimed' | 'already_claimed' | 'not_available' | 'gas_low' | 'self_claim_window'
+  claimStatus: 'claimed' | 'already_claimed' | 'not_available' | 'gas_low' | 'self_claim_window' | 'away'
   claimMessage: string
   claimed: bigint
   reward: bigint
@@ -80,8 +80,14 @@ export async function runDaily(user: User, opts: { force?: boolean; scheduled?: 
     // for the period, and only a claim from their own wallet counts (the daily airtime, bounties and
     // GoodDollar's active-user metrics). Only onboarding's first claim passes `force`.
     const holdUntil = !opts.force && live && period && !recorded ? selfClaimHoldUntil(user, period) : null
+    // Scheduled claims skip people who haven't opened Jara for a week: each claim costs the treasury CELO.
+    // They can still claim themselves, and opening Jara turns the automatic claims back on.
+    const away = Boolean(opts.scheduled && !opts.force && !recorded && awayFromJara(user))
     await withUserLock(user.id, async () => {
-      if (holdUntil && Date.now() < holdUntil) {
+      if (away) {
+        claimStatus = 'away'
+        claimMessage = `You haven’t opened Jara for ${awayDays()} days, so I’ve paused your automatic claims. Open Jara and tap Claim to collect your G$; automatic claims start again when you’re back.`
+      } else if (holdUntil && Date.now() < holdUntil) {
         claimStatus = 'self_claim_window'
         const after = new Date(holdUntil).toLocaleTimeString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' })
         claimMessage = opts.scheduled
@@ -174,6 +180,9 @@ export async function recordClaim(user: User, c: { recordId: string; hash: strin
     const logged = await tx.execute({ sql: `INSERT OR IGNORE INTO activity(user_id, type, amount_wei, tx_hash, title, detail, operation_id, created_at) VALUES (?, 'claim', ?, ?, ?, ?, ?, ?)`, args: [user.id, String(c.amount), c.hash, c.title ?? `Claimed ${gd(c.amount)} UBI`, feeGd > 0n ? `Celo network fee ${gd(feeGd)}, repaid from your claimed G$` : null, c.recordId, Date.now()] })
     if (!logged.rowsAffected) return // already recorded: never move the streak or charge the fee twice
     await tx.execute({ sql: 'UPDATE users SET streak = ?, last_claim_day = ? WHERE id = ?', args: [streak, today, user.id] })
+    // Half of a claim goes to the AI jar when the jars are next filled (jars.ts syncJars); other G$ doesn't.
+    const unsplit = (await tx.execute({ sql: 'SELECT claim_unsplit_wei FROM users WHERE id = ?', args: [user.id] })).rows[0]
+    await tx.execute({ sql: 'UPDATE users SET claim_unsplit_wei = ? WHERE id = ?', args: [String(BigInt(String(unsplit?.claim_unsplit_wei ?? '0')) + c.amount), user.id] })
     if (feeGd > 0n) {
       const row = (await tx.execute({ sql: 'SELECT gas_owed_wei FROM users WHERE id = ?', args: [user.id] })).rows[0]
       await tx.execute({ sql: 'UPDATE users SET gas_owed_wei = ? WHERE id = ?', args: [String(BigInt(String(row?.gas_owed_wei ?? '0')) + feeGd), user.id] })

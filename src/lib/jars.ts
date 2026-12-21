@@ -143,6 +143,7 @@ export async function syncJars(user: User): Promise<bigint> {
     if (balance < allocated) {
       // Balance dropped outside Jara: shrink jars proportionally so the ledger never exceeds reality.
       await atomic(async (tx) => {
+        await tx.execute({ sql: "UPDATE users SET claim_unsplit_wei = '0' WHERE id = ?", args: [user.id] })
         for (const j of jars) {
           const next = allocated === 0n ? 0n : (j.balanceWei * balance) / allocated
           await tx.execute({ sql: 'UPDATE jars SET balance_wei = ? WHERE user_id = ? AND kind = ?', args: [String(next), user.id, j.kind] })
@@ -152,14 +153,21 @@ export async function syncJars(user: User): Promise<bigint> {
     }
 
     const free = balance - allocated
-    if (free === 0n) return 0n
-    // New G$ (claims, deposits) is split in half between the airtime jar and the AI jar, with
-    // no cap, so a new user can buy airtime or a quick exam practice from their first claim.
+    const unsplitRow = (await run('SELECT claim_unsplit_wei FROM users WHERE id = ?', [user.id])).rows[0]
+    const unsplit = BigInt(String(unsplitRow?.claim_unsplit_wei ?? '0'))
+    if (free === 0n) {
+      if (unsplit > 0n) await run("UPDATE users SET claim_unsplit_wei = '0' WHERE id = ?", [user.id])
+      return 0n
+    }
+    // New G$ goes to the Airtime jar, so G$ people are sent (rewards, transfers, deposits) buys airtime
+    // and data. Only daily claims are split: half of a claim goes to the AI jar to pay for exam practice.
     // Light and data are only filled when the person moves G$ there.
     const airtime = jars.find((j) => j.kind === 'airtime')!
     const ai = jars.find((j) => j.kind === 'ai')!
-    const toAi = free / 2n
+    const fromClaims = unsplit < free ? unsplit : free
+    const toAi = fromClaims / 2n
     await atomic(async (tx) => {
+      await tx.execute({ sql: "UPDATE users SET claim_unsplit_wei = '0' WHERE id = ?", args: [user.id] })
       await tx.execute({ sql: 'UPDATE jars SET balance_wei = ? WHERE user_id = ? AND kind = ?', args: [String(ai.balanceWei + toAi), user.id, 'ai'] })
       await tx.execute({ sql: 'UPDATE jars SET balance_wei = ? WHERE user_id = ? AND kind = ?', args: [String(airtime.balanceWei + free - toAi), user.id, 'airtime'] })
     })

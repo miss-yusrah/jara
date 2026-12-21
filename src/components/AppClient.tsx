@@ -22,7 +22,8 @@ import { DailyChallenge } from './DailyChallenge'
 import { FlowVote } from './FlowVote'
 import { AirtimeCampaignCard, type CampaignStep } from './AirtimeCampaign'
 import { RevoteCard } from './RevoteCard'
-import { campaignLiveByDefault, DAILY_NGN, WELCOME_NGN } from '@/lib/airtime-campaign-dates'
+import { ClaimWeekCard, ClaimWeekLink } from './ClaimWeek'
+import { campaignLiveByDefault, WELCOME_NGN } from '@/lib/airtime-campaign-dates'
 import { fvReturn } from '@/lib/fv-return'
 import { RenewVerificationButton } from './RenewVerification'
 import type { ClaimHealth } from '@/lib/claim-health'
@@ -81,7 +82,7 @@ interface State {
   aiRuns: { id: number; tool: string; input: string; output: string; costGd: number; demo: boolean; createdAt: number }[]
   aiTools: { id: string; name: string; blurb: string; priceGd: number; placeholder: string }[]
   rewards: { earnedGd: number; items: { title: string; detail: string; amountGd: number; done: boolean; progress: number }[] }
-  referrals: { name: string; joinedAt: number; status: 'joined' | 'verified' | 'rewarded' }[]
+  referrals: { name: string; joinedAt: number; status: 'joined' | 'waiting' | 'verified' | 'rewarded' }[]
   referralReward?: InviteRewardState | null
   jobs: {
     exam: { on: boolean; exam: string | null; subjects: string[]; date: string | null; daysLeft: number | null; drillsDone: number; priceGd: number; options: string[] }
@@ -500,7 +501,7 @@ function Welcome({ onStart, refCode: refFromUrl }: { onStart: (s: State, provide
         <div className="mt-7 border-t border-ink/10 pt-5">
           <p className="text-xs font-bold tracking-wider text-ink/45 uppercase">Then we’ll help you</p>
           <ol className="mt-3 grid gap-3 text-sm text-ink/65">
-            {['Verify once on GoodDollar, if you haven’t', 'Turn on G$ and vote for Jara', campaignLiveByDefault() ? `Get ₦${WELCOME_NGN} free airtime, then spin daily to win ₦${DAILY_NGN}` : 'Choose your budgets and optional jobs'].map((step, i) => <li key={step} className="flex items-center gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#edf2e8] text-xs font-bold text-forest">{i + 1}</span>{step}</li>)}
+            {['Verify once on GoodDollar, if you haven’t', 'Turn on G$ and vote for Jara', campaignLiveByDefault() ? `Get ₦${WELCOME_NGN} free airtime, then claim daily for the Claim Week bounty` : 'Choose your budgets and optional jobs'].map((step, i) => <li key={step} className="flex items-center gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#edf2e8] text-xs font-bold text-forest">{i + 1}</span>{step}</li>)}
           </ol>
           <p className="mt-5 text-xs leading-relaxed text-ink/50">Already started on Telegram? Open the setup link from the bot to continue with your account.</p>
         </div>
@@ -812,7 +813,7 @@ function Onboarding({ state, setState, flash, startWallet }: { state: State; set
       {SETUP_STEPS.slice(2).map((title, i) => <Step key={title} n={i + 3} title={title} done={false} active={false}>{null}</Step>)}
 
       <Step n={3} title="Vote for Jara, get free airtime" done={false} active={false}>
-        <p className="font-medium text-ink/60">Right after G$ is on: vote for Jara in the GoodBuilders council (free, Jara covers the fee), join the Jara community, then send your 🎁 free ₦{WELCOME_NGN} airtime and try a quick exam practice. After that, claim your G$ every day and spin for a chance to win ₦{DAILY_NGN} airtime.</p>
+        <p className="font-medium text-ink/60">Right after G$ is on: vote for Jara in the GoodBuilders council (free, Jara covers the fee), join the Jara community, then send your 🎁 free ₦{WELCOME_NGN} airtime and try a quick exam practice. After that, claim your G$ every day for Claim Week, Jara’s weekly bounty: prizes for the top claimers, for shoppers and for daily streaks.</p>
       </Step>
     </main>
   )
@@ -908,11 +909,9 @@ function SetupFlow({ state, setState, flash, onDone }: { state: State; setState:
                 guided
                 rootAddress={root}
                 savedPhone={state.snapshot.jars.find((j) => j.kind === 'airtime')?.details.phone ?? ''}
-                claimerActive={state.user.claimerActive}
                 refreshKey={`${state.activity[0]?.id ?? 0}:${state.snapshot.airtimeCreditGd ?? 0}`}
                 flash={flash}
                 onChanged={refresh}
-                onTurnOn={() => undefined}
                 onStep={setCampaign}
               />
             </Step>
@@ -1036,6 +1035,7 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
     rewards: { title: 'Small habits. Extra G$.', description: 'Keep showing up. Jara collects the rewards you qualify for.' },
     chat: { title: 'A little help from Jara.', description: 'Ask about your money, check your jars, or plan your next payment.' },
     guide: { title: 'Make yourself at home.', description: 'A few simple steps to get more from your GoodDollar.' },
+    week: { title: 'Claim Week.', description: 'Do 3 small missions a day and win airtime or data every week.' },
     vote: { title: 'Back Jara on Flowstate.', description: 'Use your GoodBuilders community votes to support Jara. It’s free: Jara covers the network fee.' },
   }
   const canVote = !mock && state.user.connected && Boolean(state.user.rootAddress)
@@ -1047,7 +1047,7 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
       <main id="dashboard-content" className="dashboard-main">
         <div className="dashboard-heading">
           <div>
-            <p className="mb-2 text-[11px] font-bold tracking-[0.16em] text-forest/60 uppercase">{tab === 'overview' ? 'Your everyday, a little easier' : tab === 'chat' ? 'Ask Jara' : tab === 'guide' ? 'Getting started' : tab === 'vote' ? 'Support Jara' : tab}</p>
+            <p className="mb-2 text-[11px] font-bold tracking-[0.16em] text-forest/60 uppercase">{tab === 'overview' ? 'Your everyday, a little easier' : tab === 'chat' ? 'Ask Jara' : tab === 'guide' ? 'Getting started' : tab === 'vote' ? 'Support Jara' : tab === 'week' ? 'Weekly prizes' : tab}</p>
             <h1 className="text-[28px] leading-tight font-bold tracking-[-0.045em] sm:text-[34px]">{headings[tab].title}</h1>
             <p className="mt-2 text-sm leading-relaxed text-ink/55">{headings[tab].description}</p>
           </div>
@@ -1066,16 +1066,13 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
                 <AirtimeCampaignCard
                   rootAddress={state.user.rootAddress}
                   savedPhone={snap.jars.find((j) => j.kind === 'airtime')?.details.phone ?? snap.jars.find((j) => j.kind === 'data')?.details.phone ?? ''}
-                  claimerActive={state.user.claimerActive}
                   refreshKey={`${state.activity[0]?.id ?? 0}:${snap.airtimeCreditGd ?? 0}`}
                   flash={flash}
                   onChanged={async () => { try { setState(await api<State>('/api/session')) } catch { /* the next refresh catches up */ } }}
-                  onBuy={state.config.billsLive ? (amountNgn) => setPaying(amountNgn) : undefined}
-                  onTurnOn={onProfile}
                   onAskingVote={setCampaignAsksVote}
-                  claim={state.user.claimerActive ? <SelfClaimCard bare rootAddress={state.user.rootAddress} onClaimed={onSelfClaimed} /> : null}
                 />
               )}
+              {!mock && <ClaimWeekLink refreshKey={`${state.activity[0]?.id ?? 0}:${snap.airtimeCreditGd ?? 0}`} onOpen={() => navigate('week')} />}
               <StreakBanner streak={state.campusStreak} />
               <BalanceBar state={state} onProfile={onProfile} onPay={state.config.billsLive ? () => setPaying(true) : undefined} />
               <section className="app-card">
@@ -1120,6 +1117,18 @@ function Dashboard({ state, setState, flash, onProfile }: { state: State; setSta
         {tab === 'vote' && (canVote
           ? <div className="max-w-3xl"><FlowVote key={state.user.rootAddress!} rootAddress={state.user.rootAddress!} /></div>
           : <div className="app-card max-w-3xl p-6 text-sm text-ink/65">Connect your verified GoodDollar account to vote for Jara.</div>)}
+        {tab === 'week' && (mock
+          ? <div className="app-card max-w-3xl p-6 text-sm text-ink/65">Connect your verified GoodDollar account to join Claim Week.</div>
+          : <div className="max-w-3xl">
+              <ClaimWeekCard
+                page
+                refreshKey={`${state.activity[0]?.id ?? 0}:${snap.airtimeCreditGd ?? 0}`}
+                claimerActive={state.user.claimerActive}
+                claim={state.user.claimerActive ? <SelfClaimCard bare rootAddress={state.user.rootAddress} onClaimed={onSelfClaimed} /> : null}
+                onTurnOn={onProfile}
+                onBuy={state.config.billsLive ? (amountNgn) => setPaying(amountNgn) : undefined}
+              />
+            </div>)}
         <div hidden={tab !== 'guide'} className="max-w-3xl"><GettingStarted state={state} setState={setState} flash={flash} onPay={state.config.billsLive ? () => setPaying(true) : undefined} /></div>
 
       {mock && <DemoControls run={run} setState={setState} rate={snap.ngnPerGd} onRunAgent={runAgent} />}
@@ -2299,6 +2308,7 @@ function RewardsCard({ state, flash, onPay }: { state: State; flash: (t: string)
 
 const REFERRAL_STATUS = {
   joined: { text: 'Joined · needs to finish setup', tone: 'text-ink/50' },
+  waiting: { text: 'Verified · needs to send their free airtime', tone: 'text-ink/50' },
   verified: { text: 'Verified · reward on its way', tone: 'text-mandarin' },
   rewarded: { text: `+G$ ${gdFmt(100)} paid`, tone: 'text-forest' },
 } as const
@@ -2326,7 +2336,7 @@ function Referrals({ list }: { list: State['referrals'] }) {
           ))}
         </ul>
       )}
-      {list.some((r) => r.status === 'joined') && <p className="mt-2 text-xs text-ink/50">A friend counts once they verify on GoodDollar and finish setting up Jara.</p>}
+      {list.some((r) => r.status === 'joined' || r.status === 'waiting') && <p className="mt-2 text-xs text-ink/50">A friend counts once they verify on GoodDollar and buy anything in Jara. Sending their free ₦100 airtime counts.</p>}
     </div>
   )
 }

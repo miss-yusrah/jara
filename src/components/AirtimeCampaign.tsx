@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { readApiResponse } from '@/lib/api-response'
 import { NETWORKS, NETWORK_INFO, detectNetwork } from '@/lib/catalog'
@@ -13,10 +13,9 @@ import { Icon } from './Icon'
 import { LanguageAsk, LanguageToggle } from './LanguageToggle'
 import type { Language } from '@/lib/language'
 
-// The free airtime campaign card (lib/airtime-campaign.ts): vote for Jara, join the community, then ₦100 once
-// (quick exam practice comes last and can wait), then ₦50
-// for every day the person claims their own G$. The airtime waits in their Airtime jar as credit; buying it goes
-// through /api/bills like any other airtime, and the credit pays.
+// The free airtime card for new people (lib/airtime-campaign.ts): vote for Jara, join the community, then
+// ₦100 once, then a quick exam practice (which can wait). Once those steps are done the card goes away:
+// daily claims are rewarded by Claim Week (ClaimWeek.tsx) instead.
 
 async function call<T>(path: string, body?: unknown): Promise<T> {
   return readApiResponse<T>(await fetch(path, body === undefined
@@ -31,24 +30,17 @@ const communitySeen = () => { try { return window.localStorage.getItem(COMMUNITY
 
 const day = (ms: number) => new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short' }).format(ms)
 
-export function AirtimeCampaignCard({ rootAddress, savedPhone, claimerActive, refreshKey, flash, onChanged, onBuy, onTurnOn, onAskingVote, claim, guided = false, onStep }: {
+export function AirtimeCampaignCard({ rootAddress, savedPhone, refreshKey, flash, onChanged, onAskingVote, guided = false, onStep }: {
   /** Their verified GoodDollar wallet, which votes. */
   rootAddress: string | null
   savedPhone: string
-  claimerActive: boolean
   /** Changes whenever the account might have changed (a claim, a payment), to reload the card. */
   refreshKey: string
   flash: (text: string, ms?: number) => void
   /** Reload the dashboard after airtime was added or bought. */
   onChanged: () => Promise<void>
-  /** Open the airtime sheet for this many naira. */
-  onBuy?: (amountNgn: number) => void
-  /** Where people who haven't turned on G$ yet go to do it. */
-  onTurnOn: () => void
   /** Whether this card is showing the vote step (so other vote prompts stay out of the way). */
   onAskingVote?: (asking: boolean) => void
-  /** Today's Claim button (SelfClaimCard, bare), shown on the daily line so it isn't a separate card. */
-  claim?: ReactNode
   /** Inside the setup steps (SetupFlow): that screen numbers the steps, so the card doesn't. */
   guided?: boolean
   /** Which welcome step the card is on, for SetupFlow; null once the ₦100 is done (or can't be had). */
@@ -66,7 +58,6 @@ export function AirtimeCampaignCard({ rootAddress, savedPhone, claimerActive, re
   /** English or Pidgin for the explanations; asked here if the person hasn't picked yet. */
   const [lang, setLang] = useState<{ language: Language; chosen: boolean } | null>(null)
   // The community step comes before the ₦100 but is on trust: tapping any link (or "I've joined") moves on, on this device.
-  // After the ₦100 the links stay on the card every day, for new and existing people alike.
   const [communityDone, setCommunityDone] = useState(true)
   const finishCommunity = () => {
     setCommunityDone(true)
@@ -89,7 +80,6 @@ export function AirtimeCampaignCard({ rootAddress, savedPhone, claimerActive, re
   // New people go: vote (if they still need to) → join the community → send the ₦100 → quick practice.
   const voteStep = Boolean(c && c.phase === 'live' && !c.welcomeDone && c.open && c.voteRequired && rootAddress)
   const welcomeWaiting = Boolean(c && c.phase === 'live' && !c.welcomeDone && c.open && !voteStep)
-  // Before the ₦100 it's a step; after it, the links stay on the card every day (see below).
   const communityStep = !communityDone && welcomeWaiting
   const practiceStep = Boolean(c && c.phase === 'live' && c.welcomeDone && !c.practiceDone && !practiceLater)
   const current: CampaignStep | null = !c ? null : voteStep ? 'vote' : communityStep ? 'community' : welcomeWaiting ? 'send' : practiceStep ? 'practice' : null
@@ -102,9 +92,9 @@ export function AirtimeCampaignCard({ rootAddress, savedPhone, claimerActive, re
   if (!c) return null
   const steps = c.voteRequired ? 3 : 2
   const stepLabel = (n: number) => !guided && (welcomeWaiting || voteStep) ? <b>Step {steps === 3 ? n : n - 1} of {steps}:</b> : null
-  const credit = c.airtimeCreditNgn
-  // Before it starts, or after it ends with nothing left to spend: nothing to show.
-  if (c.phase === 'soon' || (c.phase === 'ended' && credit < 50)) return null
+  // Only while there's a step to do (or the ₦100 is waiting but the budget ran out): new people only.
+  const outOfAirtime = c.phase === 'live' && !c.welcomeDone && !c.open
+  if (!current && !outOfAirtime) return null
 
   const onPhone = (v: string) => {
     setPhone(v)
@@ -153,7 +143,7 @@ export function AirtimeCampaignCard({ rootAddress, savedPhone, claimerActive, re
       <div hidden={guided} className="bg-[#fff6ec] px-5 py-4 sm:px-6">
         <p className="text-[11px] font-bold tracking-[0.14em] text-mandarin uppercase">Free airtime · until {day(c.endAt - 1)}</p>
         <h2 className="mt-1 flex items-center gap-2 text-xl font-bold tracking-tight"><span aria-hidden="true">🎁</span>
-          {!c.welcomeDone && c.phase === 'live' ? (c.voteRequired && c.open ? `Vote for Jara, get ₦${c.welcomeNgn} free airtime` : `Your free ₦${c.welcomeNgn} airtime is ready`) : `Claim daily, spin to win ₦${c.dailyNgn} airtime`}
+          {!c.welcomeDone ? (c.voteRequired && c.open ? `Vote for Jara, get ₦${c.welcomeNgn} free airtime` : `Your free ₦${c.welcomeNgn} airtime is ready`) : 'One more step: a quick exam practice'}
         </h2>
       </div>
 
@@ -218,65 +208,10 @@ export function AirtimeCampaignCard({ rootAddress, savedPhone, claimerActive, re
           </div>
         )}
 
-        {!guided && c.phase === 'live' && (c.welcomeDone || !c.open) && (
-          <div className="flex items-start gap-3 rounded-2xl bg-[#edf2e8] p-4">
-            <Icon name={c.dailyDone && !c.dailyFromTomorrow ? 'check' : 'sun'} className="mt-0.5 h-5 w-5 shrink-0 text-forest" />
-            <div className="text-sm">
-              {c.dailyFromTomorrow ? (
-                <><p className="font-bold">Your daily spin starts tomorrow.</p><p className="mt-0.5 text-ink/60">Come back tomorrow, claim your G$, and spin for a chance to win ₦{c.dailyNgn} airtime. Every day until {day(c.endAt - 1)}.</p></>
-              ) : c.dailyDone ? (
-                <SpinResult won>🎉 You won! ₦{c.dailyNgn} is in your Airtime jar. Claim tomorrow and spin again.</SpinResult>
-              ) : c.dailyLost ? (
-                <SpinResult won={false}>No win today. Claim tomorrow and spin again for ₦{c.dailyNgn} airtime.</SpinResult>
-              ) : claimerActive ? (
-                <><p className="font-bold">Claim today’s G$ to spin for ₦{c.dailyNgn} airtime.</p>{claim && <div className="mt-2">{claim}</div>}</>
-              ) : (
-                <><p className="font-bold">Turn on G$ to spin for ₦{c.dailyNgn} airtime every day.</p>
-                  <button onClick={onTurnOn} className="mt-1 font-bold text-forest underline">Turn on G$ →</button></>
-              )}
-            </div>
-          </div>
-        )}
-
-        {!guided && c.phase === 'live' && c.welcomeDone && (
-          <div className="grid gap-2 rounded-2xl border border-forest/15 p-4">
-            <p className="text-sm"><span className="font-bold">👋 Join the Jara community.</span> <span className="text-ink/60">Daily claim reminders, exam tips and new rewards.</span></p>
-            <div className="flex flex-wrap gap-2">
-              {COMMUNITY_LINKS.map((l) => (
-                <a key={l.id} href={l.href} target="_blank" rel="noopener noreferrer" className="app-button-secondary text-xs">{l.label}</a>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {!guided && credit >= 50 && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-bold tracking-wider text-ink/45 uppercase">In your Airtime jar</p>
-              <p className="text-2xl font-bold tracking-tight">₦{credit.toLocaleString('en-US')} <span className="text-sm font-semibold text-ink/50">free airtime</span></p>
-            </div>
-            {onBuy && <button onClick={() => onBuy(Math.floor(credit / 50) * 50)} className="app-button bg-crest text-ink hover:bg-crest-soft"><Icon name="arrow" className="h-4 w-4 -rotate-45" /> Buy airtime</button>}
-          </div>
-        )}
-        {!guided && credit > 0 && credit < 50 && c.phase === 'live' && <p className="text-xs text-ink/55">₦{credit} free airtime saved. Airtime starts from ₦50, so it adds up with tomorrow’s.</p>}
-
         {busy && <p role="status" className="text-sm font-semibold text-forest">{busy}</p>}
         {error && <p role="alert" className="text-sm font-semibold text-mandarin">{error}</p>}
-        <p className="text-[11px] leading-relaxed text-ink/45">Free airtime is for airtime and data in Jara only and can’t be withdrawn. One welcome gift and one daily gift per GoodDollar account, while it lasts.</p>
+        <p className="text-[11px] leading-relaxed text-ink/45">Free airtime is for airtime and data in Jara only and can’t be withdrawn. One welcome gift per GoodDollar account, while it lasts.</p>
       </div>
     </section>
   )
-}
-
-/** Today's spin: a short spin, then the result (once per result on this device). */
-function SpinResult({ won, children }: { won: boolean; children: ReactNode }) {
-  const key = `jara-spin-seen:${won ? 'won' : 'lost'}:${new Date().toDateString()}`
-  const [spinning, setSpinning] = useState(() => { try { return localStorage.getItem(key) !== '1' } catch { return false } })
-  useEffect(() => {
-    if (!spinning) return
-    const t = setTimeout(() => { setSpinning(false); try { localStorage.setItem(key, '1') } catch { /* private browsing */ } }, 2200)
-    return () => clearTimeout(t)
-  }, [spinning, key])
-  if (spinning) return <p className="flex items-center gap-2 font-bold"><span className="inline-block animate-spin text-xl" aria-hidden="true">🎰</span> Spinning for ₦50 airtime…</p>
-  return <p className={won ? 'font-bold text-forest' : 'font-semibold text-ink/70'}>{children}</p>
 }

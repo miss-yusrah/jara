@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createPublicClient, createWalletClient, custom, type Address, type Hex } from 'viem'
 import { celo } from 'viem/chains'
-import { readApiResponse } from '@/lib/api-response'
+import { ApiError, readApiResponse } from '@/lib/api-response'
 import { getWalletProvider } from '@/lib/web3auth'
 import { walletErrorMessage } from '@/lib/wallet-connect'
 import { Icon } from './Icon'
@@ -15,6 +15,8 @@ type View =
   | { enabled: true; contract: Address; claimed: boolean; firstClaimBonusGd: number; availableGd: number; autoClaimAt: number; nextPeriodAt: number }
 
 const CLAIM_ABI = [{ type: 'function', name: 'claim', stateMutability: 'nonpayable', inputs: [], outputs: [{ type: 'uint256' }] }] as const
+const CONFIRM_TRIES = 5
+const CONFIRM_WAIT_MS = 3000
 const gd = (n: number) => `G$ ${Math.floor(n).toLocaleString('en-US')}`
 
 async function post<T>(body: unknown): Promise<T & { pending?: boolean; message?: string }> {
@@ -37,11 +39,24 @@ export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAd
 
   const confirm = useCallback(async (tx: Hex) => {
     setBusy('Confirming your claim…')
-    const result = await post<{ amountGd: number; streak: number; bonusGd?: number; airtimeNgn?: number; airtimeSpinLost?: boolean }>({ action: 'confirm', hash: tx })
+    type Confirmed = { amountGd: number; streak: number; bonusGd?: number; claimWeek?: boolean }
+    // A claim that just went through can take a few seconds to show everywhere on the network, so a
+    // first check can come back "not yet" or fail. Check again quietly before showing anything.
+    let result: Confirmed & { pending?: boolean; message?: string } = { amountGd: 0, streak: 0, pending: true }
+    for (let attempt = 0; attempt < CONFIRM_TRIES; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, CONFIRM_WAIT_MS))
+      try {
+        result = await post<Confirmed>({ action: 'confirm', hash: tx })
+      } catch (err) {
+        if (!(err instanceof ApiError && err.retryable) || attempt === CONFIRM_TRIES - 1) throw err
+        continue
+      }
+      if (!result.pending) break
+    }
     if (result.pending) { setError(result.message ?? 'Still confirming. Check again in a minute.'); return }
     try { localStorage.removeItem(pendingKey) } catch { /* harmless */ }
     setHash(null)
-    onClaimed(`You claimed ${gd(result.amountGd)} from your own wallet.${result.airtimeNgn ? ` 🎉 You won ₦${result.airtimeNgn} airtime in today's spin!` : result.airtimeSpinLost ? ' No airtime win today. Claim tomorrow and spin again.' : ''}${result.bonusGd ? ` Your ${gd(result.bonusGd)} bonus is on its way too.` : ''}`)
+    onClaimed(`You claimed ${gd(result.amountGd)} from your own wallet.${result.claimWeek ? ' 🗓️ Today counts for Claim Week.' : ''}${result.bonusGd ? ` Your ${gd(result.bonusGd)} bonus is on its way too.` : ''}`)
     await refresh()
   }, [onClaimed, pendingKey, refresh])
 

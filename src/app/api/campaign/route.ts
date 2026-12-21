@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import { CampaignError, campaignState, grantDailyIfClaimed, grantWelcome } from '@/lib/airtime-campaign'
+import { CampaignError, campaignState, grantWelcome } from '@/lib/airtime-campaign'
 import { apiFailure } from '@/lib/api-error'
 import { rateLimit } from '@/lib/ratelimit'
 import { fromThisSite } from '@/lib/same-site'
@@ -18,8 +18,6 @@ export async function GET() {
   const user = await requireUser()
   if (user instanceof NextResponse) return user
   try {
-    // Catch up a daily grant whose claim was confirmed but not yet credited.
-    await grantDailyIfClaimed(user).catch((err) => console.warn('[campaign] daily catch-up deferred', user.id, err instanceof Error ? err.message : 'error'))
     return NextResponse.json(await campaignState(user), { headers: { 'Cache-Control': 'no-store' } })
   } catch (err) {
     return apiFailure(err, 'campaign')

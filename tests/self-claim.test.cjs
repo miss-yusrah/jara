@@ -36,7 +36,6 @@ chain.publicClient = () => ({
   getGasPrice: async () => 200_000_000_000n,
   getBalance: async () => chainState.balance,
   waitForTransactionReceipt: async ({ hash }) => chainState.txs.get(hash).receipt,
-  getTransaction: async ({ hash }) => chainState.txs.get(hash).tx,
   getBlock: async () => ({ timestamp: BigInt(Math.floor(Date.now() / 1000)) }),
 })
 // Records the treasury top-up the way sponsorWalletCall's durable transaction would.
@@ -57,7 +56,7 @@ async function person() {
 }
 function sent(user, amount, { from = user.rootAddress, to = CONTRACT, status = 'success' } = {}) {
   const hash = `0x${createHash('sha256').update(`${user.id}${Math.random()}`).digest('hex')}`
-  chainState.txs.set(hash, { tx: { from, to }, receipt: { ...receiptFor(user.rootAddress, amount), status } })
+  chainState.txs.set(hash, { tx: { from, to }, receipt: { ...receiptFor(user.rootAddress, amount), from, to, status } })
   return hash
 }
 const claims = async (user) => (await run("SELECT operation_id, amount_wei, title FROM activity WHERE user_id = ? AND type = 'claim'", [user.id])).rows
@@ -143,3 +142,15 @@ test('only a claim from the person\'s own verified wallet to the Jara contract i
 })
 
 after(async () => { ;(await db()).close(); rmSync(directory, { recursive: true, force: true }) })
+
+test('a claim whose block the RPC node hasn\'t caught up with yet comes back as still confirming, not a failure', async () => {
+  const user = await person()
+  const hash = sent(user, parseEther('92'))
+  const real = chain.publicClient
+  chain.publicClient = () => ({ ...real(), getBlock: async () => { throw new Error('BlockNotFoundError') } })
+  try {
+    await assert.rejects(selfClaim.confirmSelfClaim(user, hash), (err) => err instanceof selfClaim.SelfClaimError && err.status === 202)
+  } finally { chain.publicClient = real }
+  const done = await selfClaim.confirmSelfClaim(user, hash)
+  assert.equal(done.amountGd, 92)
+})
