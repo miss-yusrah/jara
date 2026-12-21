@@ -95,6 +95,14 @@ export async function saveExamSession(userId: string, id: number, input: { answe
   return getExamSession(userId, id)
 }
 
+/** The subject of this person's last practice paper (without notes or drill wording), for one-tap practice. */
+export async function lastExamTopic(userId: string): Promise<string | null> {
+  const r = (await run("SELECT input FROM ai_runs WHERE user_id = ? AND tool = 'exam' AND demo = 0 ORDER BY id DESC LIMIT 1", [userId])).rows[0]
+  if (!r?.input) return null
+  const topic = String(r.input).split('\n\nFrom my notes:')[0].replace(/:\s*daily drill, day \d+\s*$/i, '').trim()
+  return topic.length >= 3 ? topic.slice(0, 200) : null
+}
+
 export async function listExamSessions(userId: string) {
   const rows = (await run(`SELECT a.id, a.output, a.cost_gd, a.created_at, e.answers, e.submitted_at
     FROM ai_runs a LEFT JOIN exam_attempts e ON e.run_id = a.id AND e.user_id = a.user_id

@@ -62,6 +62,8 @@ export interface User {
   city: string | null
   referredBy: string | null
   lastRunAt: number | null
+  /** When they last opened Jara (web app or Telegram). Null only for accounts from before this was kept. */
+  lastSeenAt: number | null
   createdAt: number
 }
 
@@ -87,6 +89,7 @@ function toUser(r: Row): User {
     city: (r.city as string) ?? null,
     referredBy: (r.referred_by as string) ?? null,
     lastRunAt: r.last_run_at === null || r.last_run_at === undefined ? null : Number(r.last_run_at),
+    lastSeenAt: r.last_seen_at === null || r.last_seen_at === undefined ? null : Number(r.last_seen_at),
     createdAt: Number(r.created_at),
   }
 }
@@ -104,8 +107,8 @@ export async function createUser(input: { name?: string; tgChatId?: string; refe
     ? { address: `0x${randomBytes(20).toString('hex')}`, encryptedKey: 'keyless' }
     : await createAgentWallet()
   await run(
-    `INSERT INTO users (id, name, session_token, tg_chat_id, link_code, agent_address, agent_key_enc, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO users (id, name, session_token, tg_chat_id, link_code, agent_address, agent_key_enc, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       input.name ?? null,
@@ -114,6 +117,7 @@ export async function createUser(input: { name?: string; tgChatId?: string; refe
       randomBytes(12).toString('hex'),
       wallet.address,
       wallet.encryptedKey,
+      Date.now(),
       Date.now(),
     ],
   )
@@ -155,6 +159,23 @@ export async function ensureRefCode(user: User): Promise<string> {
   const code = randomBytes(5).toString('hex')
   await run('UPDATE users SET ref_code = ? WHERE id = ? AND ref_code IS NULL', [code, user.id])
   return (await getUserById(user.id))!.refCode ?? code
+}
+
+/**
+ * Jara only claims automatically for people who still use it: after CLAIM_AWAY_DAYS (default 7) without
+ * opening Jara, the scheduled claims pause (each one costs the treasury CELO). They claim themselves when
+ * they're back, and opening Jara starts the automatic claims again.
+ */
+export function awayDays() {
+  const n = Number(process.env.CLAIM_AWAY_DAYS)
+  return Number.isFinite(n) && n > 0 ? n : 7
+}
+export function awayFromJara(user: Pick<User, 'lastSeenAt' | 'createdAt'>, now = Date.now()) {
+  return now - (user.lastSeenAt ?? user.createdAt) > awayDays() * 86_400_000
+}
+/** Note that the person opened Jara (at most one write every 10 minutes). */
+export async function markSeen(userId: string, now = Date.now()) {
+  await run('UPDATE users SET last_seen_at = ? WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?)', [now, userId, now - 10 * 60_000])
 }
 
 export async function listConnectedUsers(): Promise<User[]> {

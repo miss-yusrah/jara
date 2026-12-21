@@ -5,7 +5,7 @@ import { handleMessage, resolvePending } from '@/lib/agent'
 import { run } from '@/lib/db'
 import { serverConfig } from '@/lib/env'
 import { CONFIRM_KEYBOARD, answerCallback, editKeyboard, sendMessage, sendTyping } from '@/lib/telegram'
-import { createUser, consumeLinkCode, getUserByTelegram, linkTelegram } from '@/lib/users'
+import { createUser, consumeLinkCode, getUserByTelegram, linkTelegram, markSeen } from '@/lib/users'
 
 export const dynamic = 'force-dynamic'
 
@@ -52,6 +52,7 @@ async function handle(update: Update) {
     const user = await getUserByTelegram(chatId)
     await answerCallback(cb.id)
     if (!user || !cb.message) return
+    await markSeen(user.id).catch(() => {})
     await editKeyboard(chatId, cb.message.message_id)
     await sendTyping(chatId)
     const reply = await resolvePending(user.id, cb.data?.startsWith('confirm:') ?? false, cb.data?.split(':')[1])
@@ -103,6 +104,7 @@ async function handle(update: Update) {
     await sendMessage(chatId, 'Send /start to begin.')
     return
   }
+  await markSeen(user.id).catch(() => {})
   if (msg.voice) {
     await sendMessage(chatId, "Voice notes are coming soon 🎙️ For now, type it — e.g. \"₦500 airtime for my mama 0803…\"")
     return

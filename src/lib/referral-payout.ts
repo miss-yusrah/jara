@@ -5,7 +5,7 @@ import { atomic, run } from './db'
 import { serverConfig } from './env'
 import { ngnPerGd } from './price'
 import { type User } from './users'
-import { ACTIVE_CLAIM_DAYS, waitingFriends } from './referral-active'
+import { waitingFriends } from './referral-active'
 
 // Referral milestones, paid automatically.
 //
@@ -76,9 +76,8 @@ export async function referralRewardState(user: User) {
     /** Today's G$ for the next reward (null if the price is unavailable). */
     rewardGd: cfg.enabled ? await rewardGdFor(cfg.ngn).catch(() => null) : null,
     verifiedFriends: friends,
-    /** Verified friends who count once they're active: self-claimed on enough days, or paid for something. */
+    /** Verified friends who count once they've bought something in Jara (their free ₦100 airtime counts). */
     waiting,
-    activeClaimDays: ACTIVE_CLAIM_DAYS,
     /** Friends counted toward the next reward. */
     towardNext: friends % cfg.friends,
     /** Rewards on their way to the wallet right now. */

@@ -192,13 +192,13 @@ export async function collectRewards(user: User): Promise<{ title: string; amoun
   })
 }
 
-export type Referral = { name: string; joinedAt: number; status: 'joined' | 'verified' | 'rewarded' }
+export type Referral = { name: string; joinedAt: number; status: 'joined' | 'waiting' | 'verified' | 'rewarded' }
 
 /**
  * Who joined with this person's invite link, newest first. Names only, never wallets.
- * joined: has an account, not set up yet. verified: set up with a verified GoodDollar
- * identity, reward on its way (Jara collects it on the next hourly run, budget allowing).
- * rewarded: the G$ 100 reward was paid.
+ * joined: has an account, not set up yet. waiting: verified, but hasn't bought anything in Jara yet
+ * (their free ₦100 airtime counts), so they don't count yet. verified: counts, reward on its way
+ * (Jara collects it on the next hourly run, budget allowing). rewarded: the G$ 100 reward was paid.
  */
 export async function listReferrals(user: User): Promise<Referral[]> {
   const rows = (await run(
@@ -207,12 +207,15 @@ export async function listReferrals(user: User): Promise<Referral[]> {
   )).rows
   if (!rows.length) return []
   const paid = await alreadyPaid(user.id)
-  return rows.map((x) => {
+  const counted = new Set((await run('SELECT LOWER(root_address) AS root FROM referral_identities WHERE referrer_id = ?', [user.id])).rows.map((r) => String(r.root)))
+  return Promise.all(rows.map(async (x) => {
     const root = x.root_address ? String(x.root_address).toLowerCase() : null
     const rewarded = Boolean(root && paid.has(referralKey(root))) || paid.has(`referral-${String(x.id)}`)
-    const status: Referral['status'] = rewarded ? 'rewarded' : Number(x.connected) === 1 && root ? 'verified' : 'joined'
+    const status: Referral['status'] = rewarded ? 'rewarded'
+      : Number(x.connected) === 1 && root ? (counted.has(root) || (await friendActivity(String(x.id))).active ? 'verified' : 'waiting')
+      : 'joined'
     return { name: (x.name as string | null)?.trim() || 'A friend', joinedAt: Number(x.created_at), status }
-  })
+  }))
 }
 
 /** What the user is close to earning, for the dashboard. */
@@ -227,7 +230,7 @@ export async function rewardProgress(user: User) {
       { title: 'First bill with G$', detail: 'Pay any bill', amountGd: REWARD_GD, done: paid.has('first-bill'), progress: paid.has('first-bill') ? 1 : 0 },
       { title: 'Claim from your own wallet', detail: 'Tap Claim on your dashboard once; Jara covers the fee', amountGd: FIRST_SELF_CLAIM_BONUS_GD, done: paid.has('first-self-claim'), progress: paid.has('first-self-claim') ? 1 : 0 },
       { title: 'First AI helper', detail: 'Use any AI helper', amountGd: REWARD_GD, done: paid.has('first-ai'), progress: paid.has('first-ai') ? 1 : 0 },
-      { title: 'Invite a friend', detail: 'Per active friend: verified, then 3 claim days or any purchase', amountGd: REFERRAL_REWARD_GD, done: false, progress: 0 },
+      { title: 'Invite a friend', detail: 'Per friend who verifies and buys anything in Jara (their free ₦100 airtime counts)', amountGd: REFERRAL_REWARD_GD, done: false, progress: 0 },
     ],
   }
 }

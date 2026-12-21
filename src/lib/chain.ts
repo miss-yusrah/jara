@@ -123,7 +123,8 @@ export async function entitlement(address: Address): Promise<bigint> {
  * cannot keep us in the old period. Read both values against the same block. */
 export async function ubiClaimPeriod() {
   const rpc = publicClient()
-  const block = await rpc.getBlock()
+  // Every claim check starts here, so one node with no block must not fail someone's claim.
+  const block = await retryBlockRead(() => rpc.getBlock())
   if (block.number === null) throw new Error('The claim period block is not confirmed.')
   const start = await retryBlockRead(() => rpc.readContract({ address: GD.ubi, abi: ubiAbi, functionName: 'periodStart', blockNumber: block.number! }))
   if (start > block.timestamp) throw new Error('GoodDollar claims have not started yet.')

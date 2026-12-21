@@ -27,6 +27,8 @@ const NOTE_BODY_MAX = 20_000
 const MATERIAL_MAX = 6000
 const ICON: Record<Item['kind'], IconName> = { notes: 'book', chats: 'chat', exams: 'star' }
 const KIND: Record<Item['kind'], string> = { notes: 'Note', chats: 'Chat', exams: 'Practice paper' }
+/** A title from a note's first non-empty line, without Markdown marks. */
+const noteTitleFrom = (body: string) => (body.split('\n').map((l) => l.replace(/^[#>\-*\s]+/, '').trim()).find(Boolean) || 'Untitled note').slice(0, NOTE_TITLE_MAX)
 const day = (t: number) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 const primary = 'inline-flex items-center gap-2 rounded-xl bg-forest px-5 py-2.5 font-bold text-white disabled:opacity-40'
 const secondary = 'inline-flex items-center gap-2 rounded-xl border border-forest/20 bg-white px-4 py-2.5 font-semibold disabled:opacity-40'
@@ -186,9 +188,11 @@ function NoteEditor({ id, onClose, onSaved, onPractise }: { id: string; onClose:
     if (lock.current) return
     lock.current = true; setBusy(true); setError(''); setStatus('')
     try {
+      // No title typed: use the note's first line, so a note can always be saved.
+      const name = title.trim() || noteTitleFrom(body)
       const { note: saved } = note
-        ? await api<{ note: Note }>(`/api/notes/${note.id}`, { method: 'PUT', body: JSON.stringify({ title, body }) })
-        : await api<{ note: Note }>('/api/notes', { method: 'POST', body: JSON.stringify({ title, body }) })
+        ? await api<{ note: Note }>(`/api/notes/${note.id}`, { method: 'PUT', body: JSON.stringify({ title: name, body }) })
+        : await api<{ note: Note }>('/api/notes', { method: 'POST', body: JSON.stringify({ title: name, body }) })
       setNote(saved); setTitle(saved.title); setBody(saved.body); setStatus('Saved')
       onSaved(saved.id)
     } catch (e) { setError(responseMessage(e)) }
@@ -224,7 +228,7 @@ function NoteEditor({ id, onClose, onSaved, onPractise }: { id: string; onClose:
       </div>
 
       {preview ? (
-        <div className="mt-4 min-h-64 rounded-2xl border border-forest/10 bg-white p-5 sm:p-7">{body.trim() ? <Markdown>{body}</Markdown> : <p className="text-forest/50">This note is empty. Tap Edit to write.</p>}</div>
+        <div className="mt-4 min-h-64 min-w-0 rounded-2xl border border-forest/10 bg-white p-5 [overflow-wrap:anywhere] sm:p-7">{body.trim() ? <Markdown>{body}</Markdown> : <p className="text-forest/50">This note is empty. Tap Edit to write.</p>}</div>
       ) : (
         <label className="mt-4 block">
           <span className="sr-only">Your note</span>
@@ -235,7 +239,7 @@ function NoteEditor({ id, onClose, onSaved, onPractise }: { id: string; onClose:
 
       {error && <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-red-900">{error}</p>}
       <div className="mt-6 flex flex-wrap gap-3">
-        <button className={primary} disabled={busy || !title.trim() || !dirty} onClick={() => void save()}>{note ? 'Save changes' : 'Save note'}</button>
+        <button className={primary} disabled={busy || !(title.trim() || body.trim()) || !dirty} onClick={() => void save()}>{note ? 'Save changes' : 'Save note'}</button>
         {note && !dirty && <a className={secondary} href={`/api/notes/${note.id}/pdf`}><Icon name="download" className="h-4 w-4" /> Download PDF</a>}
         {note && !dirty && body.trim().length >= 40 && <button className={secondary} onClick={() => onPractise({ title, body })}><Icon name="star" className="h-4 w-4" /> Practise from this note</button>}
         {note && <button className={`${secondary} ml-auto text-red-800`} disabled={busy} onClick={() => void remove()}>Delete</button>}

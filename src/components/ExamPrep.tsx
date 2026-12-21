@@ -43,6 +43,8 @@ export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | nu
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
+  /** Finished papers saved to the study library this visit: paper id → note id. */
+  const [notes, setNotes] = useState<Record<number, string>>({})
   const lock = useRef(false)
   const heading = useRef<HTMLHeadingElement>(null)
 
@@ -113,6 +115,17 @@ export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | nu
     try {
       await request('/api/jars', { method: 'POST', body: JSON.stringify({ action: 'move', from, kind: 'ai', amountGd: String(Math.ceil(needGd)), requestId: crypto.randomUUID() }) })
       setHome(await request<Home>('/api/exams'))
+    } catch (e) { setError(responseMessage(e)) }
+    finally { lock.current = false; setBusy(false) }
+  }
+
+  /** Save this finished paper (questions, answers, explanations) as a study note. No AI, so it's free. */
+  async function saveToNotes(id: number) {
+    if (lock.current) return
+    lock.current = true; setBusy(true); setError('')
+    try {
+      const { note } = await request<{ note: { id: string } }>('/api/notes', { method: 'POST', body: JSON.stringify({ examId: id }) })
+      setNotes((n) => ({ ...n, [id]: note.id }))
     } catch (e) { setError(responseMessage(e)) }
     finally { lock.current = false; setBusy(false) }
   }
@@ -191,7 +204,7 @@ export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | nu
             ? <LanguageToggle value={language} onChange={(l) => { setLanguage(l); setLanguageChosen(true) }} label="Explanations in" />
             : <LanguageAsk title="Before you start: should Jara explain your answers in English or Pidgin?" note="Questions stay in exam English. You can change this any time." onChosen={(l) => { setLanguage(l); setLanguageChosen(true) }} />}
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-forest/10 pt-5"><div><p className="font-bold">G$ {pick.priceGd} for this paper</p><p className="mt-1 text-sm text-forest/60">AI jar: G$ {home.balanceGd.toLocaleString(undefined, { maximumFractionDigits: 2 })}{home.creditGd ? ` + G$ ${home.creditGd.toLocaleString(undefined, { maximumFractionDigits: 2 })} Jara credit` : ''} · Resume and retake free</p></div><button className={primary} disabled={busy || !home.connected || shortfall > 0 || !languageChosen}>{busy ? `Preparing ${pick.questions} questions…` : 'Start practice'}</button></div>
-          {home.connected && shortfall > 0 && source && <button type="button" disabled={busy} onClick={() => void topUpAiJar(shortfall, source.kind)} className={`${secondary} w-full`}>Move G$ {Math.ceil(shortfall)} from {source.label} to your AI jar</button>}
+          {home.connected && shortfall > 0 && source && <button type="button" disabled={busy} onClick={() => void topUpAiJar(shortfall, source.kind)} className={`${secondary} w-full`}>Add G$ {Math.ceil(shortfall)} to your AI jar</button>}
           {busy && <p role="status" className="text-sm text-forest/70">Preparing and checking your complete paper. This may take a minute.</p>}
           {(!home.connected || (shortfall > 0 && !source)) && <p className="text-sm"><Link className="font-semibold underline" href="/app">{!home.connected ? 'Connect your account' : 'Claim your daily G$'}</Link> to start a new practice.</p>}
           <p className="text-xs text-forest/50">AI-generated practice questions, not an official exam paper.</p>
@@ -204,6 +217,10 @@ export function ExamPrep({ initialRun, initialTopic }: { initialRun: number | nu
         <p className="mt-3 text-xl">{Math.round((session.score ?? 0) / count * 100)}% correct</p>
         <p className="mt-3 break-words text-forest/65">{session.title}</p>
         <a className={`${secondary} mt-5 inline-block`} target="_blank" rel="noreferrer" href={`https://wa.me/?text=${encodeURIComponent(`I just scored ${session.score}/${count} on my ${session.title.slice(0, 60)} practice on Jara 🔥 Jara gives you free G$ every day and uses it to help you pass your exams.${home?.inviteLink ? ` Try it: ${home.inviteLink}` : ' usejara.xyz'}`)}`}>Share my score on WhatsApp</a>
+        <div className="mt-6 rounded-2xl bg-[#edf2e8] p-4">{notes[session.id]
+          ? <p className="text-sm font-semibold text-forest">✓ Saved to your notes · counts for Claim Week 🎓 <Link className="underline" href={`/app/library?note=${notes[session.id]}`}>Open note</Link></p>
+          : <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-sm"><b>Keep it to revise later.</b> <span className="text-forest/65">Saves the questions and explanations in your Study library. Counts for Claim Week.</span></p><button className={primary} disabled={busy} onClick={() => void saveToNotes(session.id)}>Save to my notes</button></div>}
+        </div>
         <div className="my-7 flex flex-wrap gap-3"><button className={primary} disabled={busy} onClick={() => void save(0, { restart: true })}>Try again · free</button><button className={secondary} disabled={busy} onClick={() => void newPractice()}>New practice</button><a className={secondary} href={`/api/exams/${session.id}/pdf`}>Download PDF</a></div>
         <h2 className="mb-5 text-2xl font-bold">Review your answers</h2>
         <div className="space-y-5">{session.review?.map((q, i) => {

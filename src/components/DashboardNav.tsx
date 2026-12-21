@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom'
 import { Icon, type IconName } from './Icon'
 import { useSheetDialog } from './useSheetDialog'
 
-export type DashboardView = 'overview' | 'automations' | 'rewards' | 'chat' | 'guide' | 'vote'
+export type DashboardView = 'overview' | 'automations' | 'rewards' | 'chat' | 'guide' | 'vote' | 'week'
 
 const items: { id: DashboardView; label: string; icon: IconName }[] = [
   { id: 'overview', label: 'Overview', icon: 'chart' },
@@ -18,7 +18,7 @@ const items: { id: DashboardView; label: string; icon: IconName }[] = [
 export function dashboardView(): DashboardView {
   if (typeof window === 'undefined') return 'overview'
   const hash = window.location.hash.slice(1)
-  return [...items.map((item) => item.id), 'guide', 'vote'].includes(hash) ? hash as DashboardView : 'overview'
+  return [...items.map((item) => item.id), 'guide', 'vote', 'week'].includes(hash) ? hash as DashboardView : 'overview'
 }
 
 type Props = { active: DashboardView; onSelect: (view: DashboardView) => void; onWallet: () => void }
@@ -36,7 +36,7 @@ export function DashboardNav({ active, onSelect, onWallet }: Props) {
     </a>
   )
   // Behind "More" on phones: everything that doesn't fit in the bottom bar.
-  const inMore = active === 'chat' || active === 'guide' || active === 'vote'
+  const inMore = active === 'chat' || active === 'guide' || active === 'vote' || active === 'week'
   return (
     <aside className="dashboard-sidebar">
       <div className="hidden lg:block">
@@ -55,6 +55,7 @@ export function DashboardNav({ active, onSelect, onWallet }: Props) {
         </button>
       </nav>
       <div className="mt-7 hidden border-t border-ink/10 pt-5 lg:grid lg:gap-1">
+        <a href="#week" onClick={(event) => { event.preventDefault(); onSelect('week') }} aria-current={active === 'week' ? 'page' : undefined} className={`dashboard-nav-item ${active === 'week' ? 'is-active' : ''}`}><span aria-hidden="true" className="grid h-5 w-5 place-items-center text-base">🎁</span> Claim Week</a>
         <Link href="/app/ai" className="dashboard-nav-item"><Icon name="sparkle" className="h-5 w-5" strokeWidth={1.8} /> Jara AI <span className="ml-auto text-xs">↗</span></Link>
         <Link href="/app/exam" className="dashboard-nav-item"><Icon name="star" className="h-5 w-5" strokeWidth={1.8} /> Exam prep <span className="ml-auto text-xs">↗</span></Link>
         <Link href="/app/library" className="dashboard-nav-item"><Icon name="book" className="h-5 w-5" strokeWidth={1.8} /> Study library <span className="ml-auto text-xs">↗</span></Link>
@@ -87,6 +88,7 @@ function MoreSheet({ active, onClose, onSelect, onWallet }: Props & { onClose: (
           <button type="button" onClick={onClose} aria-label="Close" className="grid h-10 w-10 place-items-center rounded-full hover:bg-ink/5"><Icon name="x" className="h-5 w-5" /></button>
         </div>
         <div className="grid gap-1">
+          <button type="button" onClick={() => onSelect('week')} className={`${row} ${current('week')}`}><span aria-hidden="true" className="grid h-5 w-5 place-items-center">🎁</span> <span>Claim Week<span className="block text-xs font-semibold text-ink/50">Win airtime and data every week</span></span></button>
           <button type="button" onClick={() => onSelect('chat')} className={`${row} ${current('chat')}`}><Icon name="chat" className="h-5 w-5 text-forest" /> <span>Ask Jara<span className="block text-xs font-semibold text-ink/50">Airtime, bills and your requests</span></span></button>
           <Link href="/app/streak" className={row}><Icon name="flame" className="h-5 w-5 text-mandarin" /> <span>Jara Streak<span className="block text-xs font-semibold text-ink/50">The campus bounty game</span></span></Link>
           <Link href="/app/exam" className={row}><Icon name="star" className="h-5 w-5 text-forest" /> Exam prep</Link>

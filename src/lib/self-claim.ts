@@ -176,14 +176,18 @@ export async function confirmSelfClaim(user: User, hash: Hex): Promise<{ amountG
   const receipt = await pub.waitForTransactionReceipt({ hash, timeout: 60_000 }).catch(() => {
     throw new SelfClaimError('Your claim hasn’t confirmed yet. Jara will pick it up shortly.', 202)
   })
-  const tx = await pub.getTransaction({ hash })
   if (receipt.status !== 'success') throw new SelfClaimError('That claim didn’t go through. Nothing was claimed.', 409)
-  if (getAddress(tx.from) !== root || !tx.to || getAddress(tx.to) !== contract) throw new SelfClaimError('That transaction isn’t a claim from your verified wallet.', 403)
+  // The receipt names the sender and contract. A separate getTransaction could reach an RPC node that
+  // hasn't seen the transaction yet, and fail a claim that went through.
+  if (getAddress(receipt.from) !== root || !receipt.to || getAddress(receipt.to) !== contract) throw new SelfClaimError('That transaction isn’t a claim from your verified wallet.', 403)
   const amount = parseEventLogs({ abi: dailyClaimAbi, eventName: 'SelfClaimed', logs: receipt.logs })
     .filter((e) => getAddress(e.address) === contract && getAddress(e.args.owner) === root)
     .reduce((sum, e) => sum + e.args.amount, 0n)
   if (amount === 0n) throw new SelfClaimError('That claim went through but there was no G$ to collect.', 409)
-  const block = await pub.getBlock({ blockNumber: receipt.blockNumber })
+  // Same for the block: a node behind the one that gave the receipt says it doesn't exist yet.
+  const block = await pub.getBlock({ blockNumber: receipt.blockNumber }).catch(() => {
+    throw new SelfClaimError('Your claim went through. Jara is still confirming it.', 202)
+  })
   const at = Number(block.timestamp) * 1000
   const period = await ubiClaimPeriod()
   // A claim in this period counts as this period's claim (so the server won't claim again). One

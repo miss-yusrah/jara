@@ -1,9 +1,12 @@
 import { randomBytes } from 'node:crypto'
 import { getOwnedMessage } from './ai-chat'
+import { getExamSession } from './exams'
+import { examMarkdown } from './study-export'
 import { run } from './db'
 import { ApiError } from './errors'
 
-// Study notes: written by the student, or saved from a Jara AI answer. Free to keep.
+// Study notes: written by the student, saved from a Jara AI answer, or saved from a finished practice
+// paper (its questions, answers and explanations). Free to keep, and saving one uses no AI.
 
 export const NOTE_TITLE_MAX = 120
 export const NOTE_BODY_MAX = 20_000
@@ -13,7 +16,7 @@ export interface Note {
   id: string
   title: string
   body: string
-  /** Where the note came from: 'msg:<id>' for a saved Jara AI answer, null if the student wrote it. */
+  /** Where the note came from: 'msg:<id>' for a saved Jara AI answer, 'exam:<id>' for a practice paper, null if the student wrote it. */
   source: string | null
   createdAt: number
   updatedAt: number
@@ -81,6 +84,24 @@ export async function noteFromMessage(userId: string, messageId: number): Promis
     return await insert(userId, { title, body: body.slice(0, NOTE_BODY_MAX), source })
   } catch (err) {
     // A double tap can race the first save; the unique index keeps one note.
+    const saved = (await run('SELECT * FROM notes WHERE user_id = ? AND source = ?', [userId, source])).rows[0]
+    if (saved) return toNote(saved)
+    throw err
+  }
+}
+
+/** Save a finished practice paper as a note. Saving the same paper again opens the existing note. */
+export async function noteFromExam(userId: string, examId: number): Promise<Note> {
+  const source = `exam:${examId}`
+  const existing = (await run('SELECT * FROM notes WHERE user_id = ? AND source = ?', [userId, source])).rows[0]
+  if (existing) return toNote(existing)
+  let session
+  try { session = await getExamSession(userId, examId) } catch { throw new ApiError('That practice paper was not found.', 404) }
+  if (!session.submitted) throw new ApiError('Finish the practice first, then save it to your notes.')
+  const title = `${session.title.replace(/^(Quick practice|Exam practice):\s*/i, '')} · ${session.score ?? 0}/${session.questions.length}`.slice(0, NOTE_TITLE_MAX)
+  try {
+    return await insert(userId, { title, body: examMarkdown(session).slice(0, NOTE_BODY_MAX), source })
+  } catch (err) {
     const saved = (await run('SELECT * FROM notes WHERE user_id = ? AND source = ?', [userId, source])).rows[0]
     if (saved) return toNote(saved)
     throw err
