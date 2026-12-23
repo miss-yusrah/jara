@@ -11,6 +11,8 @@ import { celo, mainnet } from 'viem/chains'
 const CLIENT_ID = process.env.NEXT_PUBLIC_WEB3AUTH_CLIENT_ID ?? ''
 const RPC = 'https://forno.celo.org'
 const RESUME_KEY = 'jara:w3a-connecting'
+// How long a login that left the page (phone redirect) may take to come back and still carry on.
+const RESUME_TTL_MS = 10 * 60_000
 const SESSION_DAYS = Number(process.env.NEXT_PUBLIC_WEB3AUTH_SESSION_DAYS)
 const SESSION_TIME = Number.isFinite(SESSION_DAYS) && SESSION_DAYS > 0 ? Math.round(Math.min(30, SESSION_DAYS) * 86_400) : 0
 
@@ -70,6 +72,60 @@ async function getWeb3Auth(): Promise<Web3AuthInstance> {
   return initPromise
 }
 
+/** What a login that leaves the page was started for, so the screen that started it carries on. */
+export type ResumeAction = 'connect' | 'self-claim'
+
+/** True when this page load is the return from a Web3Auth login redirect. */
+export function isLoginRedirectReturn() {
+  if (typeof window === 'undefined') return false
+  const { hash, search } = window.location
+  return /[#&?]b64Params=/.test(`?${search.slice(1)}&${hash.slice(1)}`) || /(^#|&)(sessionId|sessionNamespace|error)=/.test(hash)
+}
+
+/**
+ * Back from a phone login, Web3Auth's answer is in the URL and is only read by init(). Start it as
+ * soon as the page loads, on every screen, before any navigation can drop the URL hash: the claim
+ * card, Claim Week and Automations never started it, so the login was lost and Claim came back.
+ */
+export function pickUpLoginRedirect() {
+  if (typeof window === 'undefined' || isMiniPay() || !CLIENT_ID || !isLoginRedirectReturn()) return
+  void getWeb3Auth().catch(() => {})
+}
+// Read once, as the page loads: init() then takes Web3Auth's answer out of the URL.
+const returnedFromLogin = isLoginRedirectReturn()
+pickUpLoginRedirect()
+
+function readResume(): { action: ResumeAction; at: number } | null {
+  try {
+    const raw = window.sessionStorage.getItem(RESUME_KEY)
+    if (!raw) return null
+    if (raw === '1') return { action: 'connect', at: Date.now() } // written before this change
+    const parsed = JSON.parse(raw) as { action?: unknown; at?: unknown }
+    const action = parsed.action === 'self-claim' ? 'self-claim' : 'connect'
+    const at = Number(parsed.at)
+    return Number.isFinite(at) && Date.now() - at < RESUME_TTL_MS ? { action, at } : null
+  } catch {
+    return null
+  }
+}
+
+function clearResume() {
+  try {
+    window.sessionStorage.removeItem(RESUME_KEY)
+  } catch {
+    /* private browsing */
+  }
+}
+
+/** A login for `action` left the page and has not been picked up yet. */
+export function resumePending(action: ResumeAction): boolean {
+  if (typeof window === 'undefined') return false
+  // A claim only carries on when this page load really is the way back from a login, never
+  // because a reload follows a sign-in window the person closed.
+  if (action === 'self-claim' && !returnedFromLogin) return false
+  return readResume()?.action === action
+}
+
 /** Start loading the SDK on hover/press so the tap itself opens the modal quickly. */
 export function prewarmWallet() {
   if (typeof window === 'undefined' || isMiniPay() || !CLIENT_ID) return
@@ -80,7 +136,7 @@ export function prewarmWallet() {
  * The wallet to use: MiniPay's own, an existing Web3Auth session, or the Web3Auth modal.
  * On phones, social login leaves the page and comes back; `resumeWallet` picks it up.
  */
-export async function getWalletProvider(): Promise<EIP1193Provider> {
+export async function getWalletProvider(resumeAs: ResumeAction = 'connect'): Promise<EIP1193Provider> {
   const own = injected()
   if (own && isMiniPay()) return own
   if (!CLIENT_ID) {
@@ -90,21 +146,16 @@ export async function getWalletProvider(): Promise<EIP1193Provider> {
   const w3a = await getWeb3Auth()
   if (w3a.connected && w3a.provider) return w3a.provider as EIP1193Provider
   try {
-    window.sessionStorage.setItem(RESUME_KEY, '1')
+    window.sessionStorage.setItem(RESUME_KEY, JSON.stringify({ action: resumeAs, at: Date.now() }))
   } catch {
     /* private browsing */
   }
-  try {
-    const provider = await connectWithEscape(w3a)
-    if (!provider) throw new Error('Wallet didn’t connect. Try again.')
-    return provider
-  } finally {
-    try {
-      window.sessionStorage.removeItem(RESUME_KEY)
-    } catch {
-      /* private browsing */
-    }
-  }
+  // Kept when connect fails: a phone redirect hides the modal and can look like a close a moment
+  // before the page leaves, and clearing it then lost the login. It expires after RESUME_TTL_MS.
+  const provider = await connectWithEscape(w3a)
+  if (!provider) throw new Error('Wallet didn’t connect. Try again.')
+  clearResume()
+  return provider
 }
 
 let cancelPending: (() => void) | null = null
@@ -175,16 +226,14 @@ function connectWithEscape(w3a: Web3AuthInstance): Promise<EIP1193Provider> {
   })
 }
 
-/** After a phone login redirect: the restored wallet, if the person was mid-connect. */
-export async function resumeWallet(): Promise<EIP1193Provider | null> {
-  let pending = false
-  try {
-    pending = window.sessionStorage.getItem(RESUME_KEY) === '1'
-    window.sessionStorage.removeItem(RESUME_KEY)
-  } catch {
-    /* private browsing */
-  }
-  if (!pending || isMiniPay() || !CLIENT_ID) return null
+/**
+ * After a phone login redirect: the restored wallet, if the person was mid-login for `action`.
+ * A login started for another screen is left for that screen to pick up.
+ */
+export async function resumeWallet(action: ResumeAction = 'connect'): Promise<EIP1193Provider | null> {
+  if (!resumePending(action)) return null
+  clearResume()
+  if (isMiniPay() || !CLIENT_ID) return null
   const w3a = await getWeb3Auth().catch(() => null)
   return w3a?.connected && w3a.provider ? (w3a.provider as EIP1193Provider) : null
 }

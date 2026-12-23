@@ -1,10 +1,10 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
-import { createWalletClient, custom, type Address, type Hex } from 'viem'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createWalletClient, custom, type Address, type EIP1193Provider, type Hex } from 'viem'
 import { celo } from 'viem/chains'
 import { ApiError, readApiResponse } from '@/lib/api-response'
-import { getWalletProvider, isMiniPay, switchWallet } from '@/lib/web3auth'
+import { getWalletProvider, isMiniPay, resumePending, resumeWallet, switchWallet } from '@/lib/web3auth'
 import type { ClaimStep } from '@/lib/self-claim-report'
 import { celoReads, ensureCelo, WrongNetworkError } from '@/lib/celo-wallet'
 import { walletErrorMessage } from '@/lib/wallet-connect'
@@ -21,6 +21,7 @@ const CONFIRM_TRIES = 5
 const CONFIRM_WAIT_MS = 3000
 const gd = (n: number) => `G$ ${Math.floor(n).toLocaleString('en-US')}`
 
+const LOGIN_LOST = 'Your sign-in didn’t come back to Jara. Tap Claim to try again.'
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`
 
 /** Tell Jara which wallet step failed (never blocks, never throws). */
@@ -90,17 +91,17 @@ export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAd
     return () => { active = false }
   }, [confirm, pendingKey])
 
-  if (!view?.enabled || !rootAddress) return null
-
-  const claim = async () => {
+  // `resumed`: the wallet a phone login brought back after leaving the page for Google or the email code.
+  const claim = async (resumed?: EIP1193Provider) => {
+    if (!rootAddress) return
     setError('')
     let step: ClaimStep = 'prepare'
     try {
       setBusy('Getting your wallet ready…')
       const ready = await post<{ contract: Address; data: Hex; gasSent: string | null }>({ action: 'prepare' })
       step = 'sign-in'
-      if (!isMiniPay()) setBusy('Sign in to your wallet: Google, or the code Web3Auth emails you…')
-      const provider = await getWalletProvider()
+      if (!resumed && !isMiniPay()) setBusy('Sign in to your wallet: Google, or the code Web3Auth emails you…')
+      const provider = resumed ?? await getWalletProvider('self-claim')
       const wallet = createWalletClient({ chain: celo, transport: custom(provider) })
       const [account] = await wallet.requestAddresses()
       if (!account || account.toLowerCase() !== rootAddress.toLowerCase()) {
@@ -134,6 +135,26 @@ export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAd
     }
   }
 
+  // Back from a phone login (Google or the email code leave the page): carry on with the claim
+  // the person tapped, once, instead of showing Claim again.
+  const resumeTried = useRef(false)
+  const claimable = Boolean(view?.enabled && !view.claimed && view.availableGd > 0 && rootAddress)
+  useEffect(() => {
+    if (!claimable || resumeTried.current || !resumePending('self-claim')) return
+    resumeTried.current = true
+    void (async () => {
+      setBusy('Finishing your sign-in…')
+      const provider = await resumeWallet('self-claim').catch(() => null)
+      if (provider) return claim(provider)
+      setBusy('')
+      report('sign-in', new Error('login redirect returned without a wallet'))
+      setError(LOGIN_LOST)
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the card can claim
+  }, [claimable])
+
+  if (!view?.enabled || !rootAddress) return null
+
   const open = !view.claimed && view.availableGd > 0
   // Only while there is something to claim (or a claim in progress): once done, the card goes away.
   if (!open && !busy && !hash && !error) return null
@@ -146,7 +167,7 @@ export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAd
           {open && view.firstClaimBonusGd > 0 && <span className="rounded-full bg-mandarin/10 px-2.5 py-0.5 text-xs font-bold text-mandarin">+{gd(view.firstClaimBonusGd)} first-time bonus</span>}
         </p>
         {open && (
-          <button onClick={claim} disabled={Boolean(busy)} className="app-button shrink-0 bg-forest text-cream hover:bg-forest-soft disabled:opacity-60">
+          <button onClick={() => void claim()} disabled={Boolean(busy)} className="app-button shrink-0 bg-forest text-cream hover:bg-forest-soft disabled:opacity-60">
             {busy ? 'Claiming…' : 'Claim'}
           </button>
         )}
