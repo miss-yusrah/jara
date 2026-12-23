@@ -19,6 +19,12 @@ type View =
 const CLAIM_ABI = [{ type: 'function', name: 'claim', stateMutability: 'nonpayable', inputs: [], outputs: [{ type: 'uint256' }] }] as const
 const CONFIRM_TRIES = 5
 const CONFIRM_WAIT_MS = 3000
+// Getting the fee ready can wait behind the treasury, which pays for everyone one at a time. While the
+// first try is still running the account is locked ("still processing another request"): wait and ask
+// again quietly. Safe to repeat: one fee per person per claim day.
+const PREPARE_TRIES = 10
+const PREPARE_WAIT_MS = 6000
+const LOAD_TRIES = 3
 const gd = (n: number) => `G$ ${Math.floor(n).toLocaleString('en-US')}`
 
 const LOGIN_LOST = 'Your sign-in didn’t come back to Jara. Tap Claim to try again.'
@@ -37,6 +43,33 @@ async function post<T>(body: unknown): Promise<T & { pending?: boolean; message?
   return readApiResponse(await fetch('/api/claim/self', { method: 'POST', headers: { 'content-type': 'application/json', 'x-self-claim': '1' }, body: JSON.stringify(body) }))
 }
 
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** The claim card's state. A Celo node that is briefly behind must not hide the card: ask again. */
+async function loadView(): Promise<View> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await readApiResponse<View>(await fetch('/api/claim/self', { cache: 'no-store' }))
+    } catch (err) {
+      if (attempt >= LOAD_TRIES - 1 || (err instanceof ApiError && !err.retryable)) throw err
+      await wait(1500 * (attempt + 1))
+    }
+  }
+}
+
+/** prepare, asked again while Jara is still busy with the first try (or the connection dropped). */
+async function prepare(onWait: () => void) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await post<{ contract: Address; data: Hex; gasSent: string | null }>({ action: 'prepare' })
+    } catch (err) {
+      if (attempt >= PREPARE_TRIES - 1 || !(err instanceof ApiError && err.retryable)) throw err
+      onWait()
+      await wait(PREPARE_WAIT_MS)
+    }
+  }
+}
+
 /** `bare`: just the line and the Claim button, for inside another card (the free airtime card). */
 export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAddress: string | null; onClaimed: (message: string) => void; bare?: boolean }) {
   const [view, setView] = useState<View | null>(null)
@@ -46,7 +79,7 @@ export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAd
   const pendingKey = rootAddress ? `jara:self-claim:${rootAddress.toLowerCase()}` : ''
 
   const refresh = useCallback(async () => {
-    const next = await readApiResponse<View>(await fetch('/api/claim/self', { cache: 'no-store' }))
+    const next = await loadView()
     setView(next)
     return next
   }, [])
@@ -76,7 +109,7 @@ export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAd
 
   useEffect(() => {
     let active = true
-    void fetch('/api/claim/self', { cache: 'no-store' }).then((r) => readApiResponse<View>(r)).then((v) => { if (active) setView(v) }).catch(() => { if (active) setView({ enabled: false }) })
+    void loadView().then((v) => { if (active) setView(v) }).catch(() => { if (active) setView({ enabled: false }) })
     // A claim sent before the page closed: record it now.
     let saved: string | null = null
     try { saved = pendingKey ? localStorage.getItem(pendingKey) : null } catch { /* storage unavailable */ }
@@ -98,7 +131,7 @@ export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAd
     let step: ClaimStep = 'prepare'
     try {
       setBusy('Getting your wallet ready…')
-      const ready = await post<{ contract: Address; data: Hex; gasSent: string | null }>({ action: 'prepare' })
+      const ready = await prepare(() => setBusy('Still getting your wallet ready. Jara is busy, this can take a minute…'))
       step = 'sign-in'
       if (!resumed && !isMiniPay()) setBusy('Sign in to your wallet: Google, or the code Web3Auth emails you…')
       const provider = resumed ?? await getWalletProvider('self-claim')

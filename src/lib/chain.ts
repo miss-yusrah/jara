@@ -114,8 +114,9 @@ export async function whitelistedRoot(address: Address): Promise<Address | null>
 /** G$ the identity behind `address` can claim right now (0 if already claimed today). */
 export async function entitlement(address: Address): Promise<bigint> {
   if (isMock()) return parseEther(String(serverConfig().limits.mockDailyClaimGd))
-  const root = (await whitelistedRoot(address)) ?? address
-  return publicClient().readContract({ address: GD.ubi, abi: ubiAbi, functionName: 'checkEntitlement', args: [root] })
+  // Read on every claim card load: a node one block behind must not hide the card (retryBlockRead).
+  const root = (await retryBlockRead(() => whitelistedRoot(address))) ?? address
+  return retryBlockRead(() => publicClient().readContract({ address: GD.ubi, abi: ubiAbi, functionName: 'checkEntitlement', args: [root] }))
 }
 
 /** GoodDollar's 24-hour claim periods start at periodStart, not local midnight.
@@ -268,6 +269,15 @@ export const SPONSORED_CALL_CAP = parseEther('0.25')
  * `gas:<operationId>`, so a retried request never pays twice.
  * Returns false when the wallet already had enough.
  */
+// GoodDollar's faucet has been refusing Jara's top-ups ("arithmetic underflow"). Each try first waits
+// its turn for the treasury signer (up to a minute when it is busy), and the person's account stays
+// locked meanwhile, so their next tap got "still processing another request". After a failure, go
+// straight to the treasury for a while.
+const FAUCET_PAUSE_MS = 60 * 60_000
+let faucetPausedUntil = 0
+/** For tests. */
+export function resetFaucetPause() { faucetPausedUntil = 0 }
+
 export async function sponsorWalletCall(address: Address, call: { to: Address; data: Hex }, operationId: string): Promise<boolean> {
   if (isMock()) return false
   if (!serverConfig().chain.treasuryKey) throw new Error('Jara can’t cover network fees on this deployment.')
@@ -280,7 +290,7 @@ export async function sponsorWalletCall(address: Address, call: { to: Address; d
   if (await enough()) return false
   const id = `gas:${operationId}`
   const saved = (await run('SELECT intent FROM chain_transactions WHERE id = ?', [id])).rows[0]
-  if (!saved) {
+  if (!saved && Date.now() >= faucetPausedUntil) {
     try {
       if (await pc.readContract({ address: GD.faucet, abi: faucetAbi, functionName: 'canTop', args: [address] })) {
         await durableTransaction(`faucet:${operationId}`, treasuryKey(), { to: GD.faucet, data: encodeFunctionData({ abi: faucetAbi, functionName: 'topWallet', args: [address] }) })
@@ -289,7 +299,8 @@ export async function sponsorWalletCall(address: Address, call: { to: Address; d
     } catch (err) {
       const pending = (await run("SELECT 1 FROM chain_transactions WHERE id = ? AND status = 'pending'", [`faucet:${operationId}`])).rows[0]
       if (pending) throw err
-      console.warn('[chain] faucet top-up failed', err instanceof Error ? err.name : 'error')
+      faucetPausedUntil = Date.now() + FAUCET_PAUSE_MS
+      console.warn('[chain] faucet top-up failed, using the treasury for the next hour', err instanceof Error ? err.name : 'error')
     }
   }
   const balance = await pc.getBalance({ address })
