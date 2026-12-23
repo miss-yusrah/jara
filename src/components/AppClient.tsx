@@ -7,7 +7,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPublicClient, createWalletClient, custom, getAddress, http, parseEther, type EIP1193Provider } from 'viem'
 import { celo } from 'viem/chains'
 import { DISCOS, DISCO_INFO, NETWORKS, NETWORK_INFO, detectNetwork, formatNgn } from '@/lib/catalog'
-import { SelfClaimCard } from './SelfClaim'
+import { report as reportWalletStep, SelfClaimCard } from './SelfClaim'
+import { ensureCelo } from '@/lib/celo-wallet'
 import { Icon, type IconName } from './Icon'
 import { Jar, type JarColor, type JarIcon } from './Jar'
 import { Markdown } from './Markdown'
@@ -28,7 +29,7 @@ import { fvReturn } from '@/lib/fv-return'
 import { RenewVerificationButton } from './RenewVerification'
 import type { ClaimHealth } from '@/lib/claim-health'
 import { faceVerificationLink, requestAddress, walletErrorMessage } from '@/lib/wallet-connect'
-import { cancelConnect, getWalletProvider, prewarmWallet, resumeWallet, switchWallet } from '@/lib/web3auth'
+import { cancelConnect, getWalletProvider, prewarmWallet, resumePending, resumeWallet, switchWallet } from '@/lib/web3auth'
 
 // ---------- types mirrored from /api/_shared userState ----------
 
@@ -118,7 +119,7 @@ async function setSpendingLimit(provider: EIP1193Provider, spender: string, gd: 
   const wallet = createWalletClient({ chain: celo, transport: custom(provider) })
   const [account] = await wallet.requestAddresses()
   if (expectedOwner && account.toLowerCase() !== expectedOwner.toLowerCase()) throw new Error('Switch to your verified GoodDollar wallet before approving spending.')
-  await wallet.switchChain({ id: celo.id }).catch(() => wallet.addChain({ chain: celo }))
+  await ensureCelo(wallet)
   const hash = await wallet.writeContract({
     account,
     address: GD_TOKEN,
@@ -168,7 +169,7 @@ async function linkClaimContract(provider: EIP1193Provider, state: State, status
   status('Opening your wallet…')
   const [account] = await walletStep(wallet.requestAddresses(), 'opening')
   if (account.toLowerCase() !== state.user.rootAddress?.toLowerCase()) throw new Error('Switch to your verified GoodDollar wallet to upgrade.')
-  await walletStep(wallet.switchChain({ id: celo.id }).catch(() => wallet.addChain({ chain: celo })), 'switching to Celo')
+  await walletStep(ensureCelo(wallet), 'switching to Celo')
   if (prepared.config.treasury) {
     const allowanceAbi = [{ type: 'function', name: 'allowance', stateMutability: 'view', inputs: [{ type: 'address', name: 'owner' }, { type: 'address', name: 'spender' }], outputs: [{ type: 'uint256' }] }] as const
     const oldAllowance = await rpc.readContract({ address: GD_TOKEN, abi: allowanceAbi, functionName: 'allowance', args: [account, prepared.config.treasury as `0x${string}`] })
@@ -578,56 +579,76 @@ function Onboarding({ state, setState, flash, startWallet }: { state: State; set
 
   const approve = (provider: EIP1193Provider) =>
     act('approve', async () => {
-      if (mock) {
+      try { await approveSteps(provider) } catch (err) { if (!mock) reportWalletStep('approve', err); throw err }
+    })
+  const approveSteps = async (provider: EIP1193Provider) => {
+    if (mock) {
+      setState(await api<State>('/api/onboard', { action: 'check' }))
+      return
+    }
+    if (state.config.keylessAvailable || state.user.claimerAddress) {
+      try { setState(await firstSpendingLimit(provider, await linkClaimContract(provider, state, setStage), setStage)) }
+      finally { setStage(null) }
+      flash('Daily claims now go directly to your own wallet.')
+      return
+    }
+    const wallet = createWalletClient({ chain: celo, transport: custom(provider) })
+    const [account] = await wallet.requestAddresses()
+    if (account.toLowerCase() !== state.user.rootAddress?.toLowerCase()) {
+      throw new Error(
+        `This wallet is ${short(account)}, but only your verified GoodDollar account ${short(state.user.rootAddress ?? '')} can approve. Switch accounts, or use GoodDollar’s connect tool below.`,
+      )
+    }
+    await ensureCelo(wallet)
+    const hash = await wallet.writeContract({
+      account,
+      address: IDENTITY,
+      abi: CONNECT_ABI,
+      functionName: 'connectAccount',
+      args: [state.user.agentAddress as `0x${string}`],
+    })
+    // Second approval: let Jara spend from their own wallet, so G$ never has to move and they never need CELO.
+    if (state.config.treasury) {
+      try {
+        flash('Linked! Now set your spending limit…')
+        await setSpendingLimit(provider, state.config.treasury, state.config.limitGd, state.user.rootAddress ?? undefined)
+      } catch {
+        flash('Skipped the spending limit. You can turn it on later in your profile.')
+      }
+    }
+    flash('Approved! Waiting for Celo…')
+    for (let i = 0; i < 12; i++) {
+      await new Promise((r) => setTimeout(r, 2500))
+      try {
         setState(await api<State>('/api/onboard', { action: 'check' }))
         return
+      } catch {
+        /* not mined yet */
       }
-      if (state.config.keylessAvailable || state.user.claimerAddress) {
-        try { setState(await firstSpendingLimit(provider, await linkClaimContract(provider, state, setStage), setStage)) }
-        finally { setStage(null) }
-        flash('Daily claims now go directly to your own wallet.')
-        return
-      }
-      const wallet = createWalletClient({ chain: celo, transport: custom(provider) })
-      const [account] = await wallet.requestAddresses()
-      if (account.toLowerCase() !== state.user.rootAddress?.toLowerCase()) {
-        throw new Error(
-          `This wallet is ${short(account)}, but only your verified GoodDollar account ${short(state.user.rootAddress ?? '')} can approve. Switch accounts, or use GoodDollar’s connect tool below.`,
-        )
-      }
-      await wallet.switchChain({ id: celo.id }).catch(() => wallet.addChain({ chain: celo }))
-      const hash = await wallet.writeContract({
-        account,
-        address: IDENTITY,
-        abi: CONNECT_ABI,
-        functionName: 'connectAccount',
-        args: [state.user.agentAddress as `0x${string}`],
-      })
-      // Second approval: let Jara spend from their own wallet, so G$ never has to move and they never need CELO.
-      if (state.config.treasury) {
-        try {
-          flash('Linked! Now set your spending limit…')
-          await setSpendingLimit(provider, state.config.treasury, state.config.limitGd, state.user.rootAddress ?? undefined)
-        } catch {
-          flash('Skipped the spending limit. You can turn it on later in your profile.')
-        }
-      }
-      flash('Approved! Waiting for Celo…')
-      for (let i = 0; i < 12; i++) {
-        await new Promise((r) => setTimeout(r, 2500))
-        try {
-          setState(await api<State>('/api/onboard', { action: 'check' }))
-          return
-        } catch {
-          /* not mined yet */
-        }
-      }
-      throw new Error(`Still waiting for ${hash.slice(0, 10)}… Tap "Check again" in a moment.`)
-    })
+    }
+    throw new Error(`Still waiting for ${hash.slice(0, 10)}… Tap "Check again" in a moment.`)
+  }
 
   // Phone logins leave the page and come back: carry on where they were.
   useEffect(() => {
-    if (state.user.rootAddress) return
+    if (state.user.rootAddress) {
+      // Back from a phone login started by "Connect wallet to approve": carry on with the approval
+      // instead of showing the same button again (the login used to be lost here).
+      if (mock || !resumePending('approve')) return
+      void Promise.resolve().then(async () => {
+        setBusy('wallet')
+        const provider = await resumeWallet('approve').catch(() => null)
+        setBusy(null)
+        if (!provider) {
+          reportWalletStep('approve', new Error('login redirect returned without a wallet'))
+          setError('Your sign-in didn’t come back to Jara. Tap Connect wallet to approve again.')
+          return
+        }
+        setActive({ name: 'your wallet', provider })
+        approve(provider)
+      })
+      return
+    }
     if (startWallet) {
       // Next tick: carry on with the wallet they connected on the welcome screen.
       void Promise.resolve().then(() => pickWallet('your wallet', async () => startWallet))
@@ -779,7 +800,7 @@ function Onboarding({ state, setState, flash, startWallet }: { state: State; set
             ) : (
               connectButton(busy === 'wallet' ? 'Connecting…' : 'Connect wallet to approve', () =>
                 act('wallet', async () => {
-                  const provider = await getWalletProvider()
+                  const provider = await getWalletProvider('approve')
                   await requestAddress(provider)
                   setActive({ name: 'your wallet', provider })
                 }),
@@ -1433,7 +1454,7 @@ function ClaimHealthCard({ state, setState, flash }: { state: State; setState: (
       const wallet = createWalletClient({ chain: celo, transport: custom(provider) })
       const [account] = await wallet.requestAddresses()
       if (account.toLowerCase() !== state.user.rootAddress?.toLowerCase()) throw new Error('Switch to your verified GoodDollar wallet to reconnect daily claims.')
-      await wallet.switchChain({ id: celo.id }).catch(() => wallet.addChain({ chain: celo }))
+      await ensureCelo(wallet)
       const address = state.user.claimerActive ? state.user.claimerAddress : state.user.agentAddress
       if (!address) throw new Error('Your claim wallet is missing. Contact support.')
       const rpc = createPublicClient({ chain: celo, transport: http() })
@@ -1651,7 +1672,7 @@ function GasCard({ state, setState, flash }: { state: State; setState: (s: State
     try {
       const wallet = createWalletClient({ chain: celo, transport: custom(provider) })
       const [account] = await wallet.requestAddresses()
-      await wallet.switchChain({ id: celo.id }).catch(() => wallet.addChain({ chain: celo }))
+      await ensureCelo(wallet)
       const hash = await wallet.sendTransaction({ account, to: state.user.agentAddress as `0x${string}`, value: parseEther(String(amount)) })
       setBusy('confirm')
       await createPublicClient({ chain: celo, transport: http() }).waitForTransactionReceipt({ hash, timeout: 60_000 })
@@ -1735,7 +1756,7 @@ function WalletCard({ state, setState, flash }: { state: State; setState: (s: St
       if (walletGd !== null && gd > walletGd) throw new Error(`Your wallet has G$ ${gdFmt(walletGd)}.`)
       const wallet = createWalletClient({ chain: celo, transport: custom(provider) })
       const [account] = await wallet.requestAddresses()
-      await wallet.switchChain({ id: celo.id }).catch(() => wallet.addChain({ chain: celo }))
+      await ensureCelo(wallet)
       const hash = await wallet.writeContract({
         account,
         address: GD_TOKEN,

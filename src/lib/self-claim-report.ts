@@ -2,7 +2,8 @@
 // their phone, so without this the server sees only "Jara sent the fee, no claim arrived".
 // Nothing personal is kept: wallet addresses and emails are cut out of the message before it is logged.
 
-export const CLAIM_STEPS = ['prepare', 'sign-in', 'wrong-wallet', 'switch-chain', 'simulate', 'sign', 'confirm'] as const
+// `approve`: the new-user "Turn on G$" approval (AppClient), reported the same way.
+export const CLAIM_STEPS = ['prepare', 'sign-in', 'wrong-wallet', 'switch-chain', 'simulate', 'sign', 'confirm', 'approve'] as const
 export type ClaimStep = (typeof CLAIM_STEPS)[number]
 
 export interface ClaimFailure { step: ClaimStep; reason: string; code: number | null }

@@ -73,7 +73,8 @@ async function getWeb3Auth(): Promise<Web3AuthInstance> {
 }
 
 /** What a login that leaves the page was started for, so the screen that started it carries on. */
-export type ResumeAction = 'connect' | 'self-claim'
+export type ResumeAction = 'connect' | 'self-claim' | 'approve'
+const RESUME_ACTIONS: readonly ResumeAction[] = ['connect', 'self-claim', 'approve']
 
 /** True when this page load is the return from a Web3Auth login redirect. */
 export function isLoginRedirectReturn() {
@@ -101,7 +102,7 @@ function readResume(): { action: ResumeAction; at: number } | null {
     if (!raw) return null
     if (raw === '1') return { action: 'connect', at: Date.now() } // written before this change
     const parsed = JSON.parse(raw) as { action?: unknown; at?: unknown }
-    const action = parsed.action === 'self-claim' ? 'self-claim' : 'connect'
+    const action = RESUME_ACTIONS.find((a) => a === parsed.action) ?? 'connect'
     const at = Number(parsed.at)
     return Number.isFinite(at) && Date.now() - at < RESUME_TTL_MS ? { action, at } : null
   } catch {
@@ -120,9 +121,9 @@ function clearResume() {
 /** A login for `action` left the page and has not been picked up yet. */
 export function resumePending(action: ResumeAction): boolean {
   if (typeof window === 'undefined') return false
-  // A claim only carries on when this page load really is the way back from a login, never
-  // because a reload follows a sign-in window the person closed.
-  if (action === 'self-claim' && !returnedFromLogin) return false
+  // A claim or approval only carries on when this page load really is the way back from a login,
+  // never because a reload follows a sign-in window the person closed.
+  if (action !== 'connect' && !returnedFromLogin) return false
   return readResume()?.action === action
 }
 

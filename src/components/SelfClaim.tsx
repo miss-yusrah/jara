@@ -25,7 +25,7 @@ const LOGIN_LOST = 'Your sign-in didn’t come back to Jara. Tap Claim to try ag
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`
 
 /** Tell Jara which wallet step failed (never blocks, never throws). */
-function report(step: ClaimStep, err: unknown) {
+export function report(step: ClaimStep, err: unknown) {
   const e = err as { code?: unknown; message?: unknown; shortMessage?: unknown }
   const message = String(e?.shortMessage ?? e?.message ?? err ?? '').slice(0, 300)
   void fetch('/api/claim/self', { method: 'POST', headers: { 'content-type': 'application/json', 'x-self-claim': '1' }, body: JSON.stringify({ action: 'report', step, message, code: typeof e?.code === 'number' ? e.code : null }), keepalive: true }).catch(() => undefined)

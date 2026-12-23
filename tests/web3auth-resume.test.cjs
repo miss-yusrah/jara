@@ -50,4 +50,19 @@ test('a connect started before this change still resumes', () => {
   assert.equal(mod.resumePending('connect'), true)
 })
 
+
+
+test('the new-user approval carries on after its login, and only after a login', async () => {
+  const back = load('https://usejara.xyz/app#b64Params=eyJ9', pending('approve'))
+  assert.equal(back.mod.resumePending('approve'), true)
+  assert.equal(back.mod.resumePending('self-claim'), false)
+  await back.mod.resumeWallet('approve')
+  assert.equal(back.store.has(KEY), false)
+  assert.equal(load('https://usejara.xyz/app', pending('approve')).mod.resumePending('approve'), false)
+})
+
+test('approval failures are accepted by the report endpoint', () => {
+  const { parseClaimFailure } = require('../src/lib/self-claim-report.ts')
+  assert.equal(parseClaimFailure({ step: 'approve', message: 'The current chain of the wallet (id: 1) does not match the target chain', code: null }).reason, 'wrong-network')
+})
 test.after(() => { delete globalThis.window })
