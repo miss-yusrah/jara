@@ -1,10 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { createPublicClient, createWalletClient, custom, type Address, type Hex } from 'viem'
+import { createWalletClient, custom, type Address, type Hex } from 'viem'
 import { celo } from 'viem/chains'
 import { ApiError, readApiResponse } from '@/lib/api-response'
-import { getWalletProvider } from '@/lib/web3auth'
+import { getWalletProvider, isMiniPay, switchWallet } from '@/lib/web3auth'
+import type { ClaimStep } from '@/lib/self-claim-report'
+import { celoReads, ensureCelo, WrongNetworkError } from '@/lib/celo-wallet'
 import { walletErrorMessage } from '@/lib/wallet-connect'
 import { Icon } from './Icon'
 
@@ -18,6 +20,17 @@ const CLAIM_ABI = [{ type: 'function', name: 'claim', stateMutability: 'nonpayab
 const CONFIRM_TRIES = 5
 const CONFIRM_WAIT_MS = 3000
 const gd = (n: number) => `G$ ${Math.floor(n).toLocaleString('en-US')}`
+
+const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`
+
+/** Tell Jara which wallet step failed (never blocks, never throws). */
+function report(step: ClaimStep, err: unknown) {
+  const e = err as { code?: unknown; message?: unknown; shortMessage?: unknown }
+  const message = String(e?.shortMessage ?? e?.message ?? err ?? '').slice(0, 300)
+  void fetch('/api/claim/self', { method: 'POST', headers: { 'content-type': 'application/json', 'x-self-claim': '1' }, body: JSON.stringify({ action: 'report', step, message, code: typeof e?.code === 'number' ? e.code : null }), keepalive: true }).catch(() => undefined)
+}
+
+class WrongWallet extends Error {}
 
 async function post<T>(body: unknown): Promise<T & { pending?: boolean; message?: string }> {
   return readApiResponse(await fetch('/api/claim/self', { method: 'POST', headers: { 'content-type': 'application/json', 'x-self-claim': '1' }, body: JSON.stringify(body) }))
@@ -81,23 +94,40 @@ export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAd
 
   const claim = async () => {
     setError('')
+    let step: ClaimStep = 'prepare'
     try {
       setBusy('Getting your wallet ready…')
       const ready = await post<{ contract: Address; data: Hex; gasSent: string | null }>({ action: 'prepare' })
+      step = 'sign-in'
+      if (!isMiniPay()) setBusy('Sign in to your wallet: Google, or the code Web3Auth emails you…')
       const provider = await getWalletProvider()
       const wallet = createWalletClient({ chain: celo, transport: custom(provider) })
       const [account] = await wallet.requestAddresses()
-      if (!account || account.toLowerCase() !== rootAddress.toLowerCase()) throw new Error('Switch to the verified wallet connected to your Jara account.')
-      await wallet.switchChain({ id: celo.id }).catch(() => wallet.addChain({ chain: celo }))
-      const pub = createPublicClient({ chain: celo, transport: custom(provider) })
-      const { request } = await pub.simulateContract({ account, address: ready.contract, abi: CLAIM_ABI, functionName: 'claim' })
+      if (!account || account.toLowerCase() !== rootAddress.toLowerCase()) {
+        step = 'wrong-wallet'
+        // Signed in with another Google account or email, so Web3Auth made a different wallet. Sign
+        // that one out, so the next tap asks again instead of reusing it.
+        await switchWallet().catch(() => undefined)
+        throw new WrongWallet(account
+          ? `You signed in to a different wallet (${short(account)}). Your verified wallet is ${short(rootAddress)}. Tap Claim again and pick that one: in MetaMask or another wallet app, switch to that account; with Google or email, use the same one you verified with.`
+          : 'Your wallet didn’t share an address. Tap Claim to try again.')
+      }
+      step = 'switch-chain'
+      setBusy('Switching your wallet to Celo…')
+      await ensureCelo(wallet)
+      step = 'simulate'
+      // Checked on Celo itself, never through the wallet (which may still answer for another network).
+      const { request } = await celoReads.simulateContract({ account, address: ready.contract, abi: CLAIM_ABI, functionName: 'claim' })
+      step = 'sign'
       setBusy('Confirm the claim in your wallet…')
       const tx = await wallet.writeContract(request)
       try { localStorage.setItem(pendingKey, tx) } catch { /* the server still records it from the chain */ }
       setHash(tx)
+      step = 'confirm'
       await confirm(tx)
     } catch (err) {
-      setError(walletErrorMessage(err))
+      if (step !== 'prepare') report(step, err)
+      setError(err instanceof WrongWallet || err instanceof WrongNetworkError ? err.message : walletErrorMessage(err))
       await refresh().catch(() => undefined)
     } finally {
       setBusy('')
@@ -121,6 +151,7 @@ export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAd
           </button>
         )}
       </div>
+      {open && !busy && !error && !hash && !isMiniPay() && <p className="mt-1.5 text-xs text-ink/55">You’ll sign in to your wallet first (Google, an email code, or your wallet app). Use the same one you verified with.</p>}
       {busy && <p className="mt-2 text-sm font-semibold text-forest" role="status">{busy}</p>}
       {hash && <a className="mt-2 inline-block text-xs font-semibold text-forest underline" href={`https://celoscan.io/tx/${hash}`} target="_blank" rel="noreferrer">View your claim on Celoscan</a>}
       {error && <p role="alert" className="mt-2 text-sm font-semibold text-mandarin">{error}</p>}

@@ -8,6 +8,7 @@ import { apiFailure } from '@/lib/api-error'
 import { collectRewards } from '@/lib/rewards'
 import { claimWeekPhase } from '@/lib/claim-week'
 import { userState } from '../../_shared'
+import { parseClaimFailure, scrubMessage } from '@/lib/self-claim-report'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -29,8 +30,17 @@ export async function POST(req: NextRequest) {
   if (req.headers.get('x-self-claim') !== '1' || !fromThisSite(req)) return NextResponse.json({ error: 'Requests must come from this site.' }, { status: 403 })
   const user = await requireUser()
   if (user instanceof NextResponse) return user
-  if (!rateLimit(`self-claim:${user.id}`, 10, 10 * 60_000)) return NextResponse.json({ error: 'Too many tries. Wait a few minutes.' }, { status: 429 })
   const body = await req.json().catch(() => null) as { action?: unknown; hash?: unknown } | null
+  // The browser telling us which wallet step failed (it never reaches the server otherwise). Logged
+  // only, with addresses and emails removed; its own limit so it never uses up the claim tries.
+  if (body?.action === 'report') {
+    const failure = parseClaimFailure(body)
+    if (failure && rateLimit(`self-claim-report:${user.id}`, 20, 10 * 60_000)) {
+      console.warn(`[self-claim] wallet step failed ${new Date().toISOString()} step=${failure.step} reason=${failure.reason} code=${failure.code ?? '-'} user=${user.id} msg="${scrubMessage((body as { message?: unknown }).message)}"`)
+    }
+    return NextResponse.json({ ok: true })
+  }
+  if (!rateLimit(`self-claim:${user.id}`, 10, 10 * 60_000)) return NextResponse.json({ error: 'Too many tries. Wait a few minutes.' }, { status: 429 })
   try {
     if (body?.action === 'prepare') return NextResponse.json(await prepareSelfClaim(user))
     if (body?.action === 'confirm' && typeof body.hash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.hash)) {
