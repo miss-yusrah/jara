@@ -96,6 +96,56 @@ export function pickUpLoginRedirect() {
 const returnedFromLogin = isLoginRedirectReturn()
 pickUpLoginRedirect()
 
+// How long to wait for a login that came back from a redirect to be restored.
+const RESTORE_WAIT_MS = 25_000
+let restored: Promise<EIP1193Provider | null> | null = null
+let restoreFailure: string | null = null
+
+/** Why the login from the last redirect wasn't restored (Web3Auth's own words, or a timeout), for the claim report. */
+export function loginRestoreFailure(): string | null {
+  return restoreFailure
+}
+
+/**
+ * The wallet from a login redirect, once Web3Auth has really finished restoring it (null if it can't).
+ * init() resolves before that: the SDK starts its login connector in the background and only then
+ * reads the session in the URL, which takes a few seconds on a phone. Checking `connected` straight
+ * after init() saw "not yet", so Jara said the sign-in was lost, and a second tap on Claim asked
+ * Web3Auth for a new login (another email code) while the first was still being restored.
+ */
+function restoredLogin(w3a: Web3AuthInstance): Promise<EIP1193Provider | null> {
+  if (!returnedFromLogin) return Promise.resolve(w3a.connected && w3a.provider ? (w3a.provider as EIP1193Provider) : null)
+  restored ??= new Promise<EIP1193Provider | null>((resolve) => {
+    let done = false
+    const started = Date.now()
+    const finish = (p: EIP1193Provider | null, why?: string) => {
+      if (done) return
+      done = true
+      if (!p) restoreFailure = `${why ?? 'not restored'} after ${Math.round((Date.now() - started) / 1000)}s (status ${String(w3a.status)})`
+      window.clearTimeout(timer)
+      window.clearInterval(poll)
+      w3a.removeListener?.('connected', check)
+      w3a.removeListener?.('rehydration_error', fail)
+      w3a.removeListener?.('errored', fail)
+      resolve(p)
+    }
+    const check = () => { if (w3a.connected && w3a.provider) finish(w3a.provider as EIP1193Provider) }
+    const fail = (err?: unknown) => {
+      const e = err as { message?: unknown; code?: unknown } | undefined
+      finish(null, e?.message ? `web3auth: ${String(e.message).slice(0, 80)}${e.code ? ` (${String(e.code)})` : ''}` : 'web3auth error')
+    }
+    const timer = window.setTimeout(() => finish(null, 'timed out'), RESTORE_WAIT_MS)
+    // The 'connected' event can come before `provider` is set: look again every moment too.
+    const poll = window.setInterval(check, 250)
+    w3a.on?.('connected', check)
+    w3a.on?.('rehydration_error', fail)
+    w3a.on?.('errored', fail)
+    check()
+  })
+  // Kept for the page's life: after a sign-out (wrong wallet) it must not hand back the old wallet.
+  return restored.then((p) => (p && w3a.connected ? p : null))
+}
+
 function readResume(): { action: ResumeAction; at: number } | null {
   try {
     const raw = window.sessionStorage.getItem(RESUME_KEY)
@@ -146,6 +196,9 @@ export async function getWalletProvider(resumeAs: ResumeAction = 'connect'): Pro
   }
   const w3a = await getWeb3Auth()
   if (w3a.connected && w3a.provider) return w3a.provider as EIP1193Provider
+  // Just back from a login: use it once it is restored, rather than asking for a new one.
+  const back = await restoredLogin(w3a)
+  if (back) return back
   try {
     window.sessionStorage.setItem(RESUME_KEY, JSON.stringify({ action: resumeAs, at: Date.now() }))
   } catch {
@@ -236,7 +289,7 @@ export async function resumeWallet(action: ResumeAction = 'connect'): Promise<EI
   clearResume()
   if (isMiniPay() || !CLIENT_ID) return null
   const w3a = await getWeb3Auth().catch(() => null)
-  return w3a?.connected && w3a.provider ? (w3a.provider as EIP1193Provider) : null
+  return w3a ? restoredLogin(w3a) : null
 }
 
 /** The already signed-in wallet, without ever opening the login modal. */
@@ -245,7 +298,7 @@ export async function connectedWallet(): Promise<EIP1193Provider | null> {
   if (own && isMiniPay()) return own
   if (!CLIENT_ID) return null
   const w3a = await getWeb3Auth().catch(() => null)
-  return w3a?.connected && w3a.provider ? (w3a.provider as EIP1193Provider) : null
+  return w3a ? restoredLogin(w3a) : null
 }
 
 /**

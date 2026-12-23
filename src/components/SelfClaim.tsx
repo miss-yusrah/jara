@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createWalletClient, custom, type Address, type EIP1193Provider, type Hex } from 'viem'
 import { celo } from 'viem/chains'
 import { ApiError, readApiResponse } from '@/lib/api-response'
-import { getWalletProvider, isMiniPay, resumePending, resumeWallet, switchWallet } from '@/lib/web3auth'
+import { getWalletProvider, isMiniPay, loginRestoreFailure, resumePending, resumeWallet, switchWallet } from '@/lib/web3auth'
 import type { ClaimStep } from '@/lib/self-claim-report'
 import { celoReads, ensureCelo, WrongNetworkError } from '@/lib/celo-wallet'
 import { walletErrorMessage } from '@/lib/wallet-connect'
@@ -180,7 +180,7 @@ export function SelfClaimCard({ rootAddress, onClaimed, bare = false }: { rootAd
       const provider = await resumeWallet('self-claim').catch(() => null)
       if (provider) return claim(provider)
       setBusy('')
-      report('sign-in', new Error('login redirect returned without a wallet'))
+      report('sign-in', new Error(`login redirect returned without a wallet: ${loginRestoreFailure() ?? 'unknown'}`))
       setError(LOGIN_LOST)
     })()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the card can claim
