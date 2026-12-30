@@ -152,7 +152,7 @@ export async function verificationExpiresAt(root: Address): Promise<number | nul
   ])
   if (last === 0n) return null
   // IdentityV4 shortens early windows: a first face check must be redone after
-  // reverifyDaysOptions[0] (3) days, then [1] (180). Past the list it uses the period.
+  // reverifyDaysOptions[0] (30) days, then [1] (180). Past the list it uses the period.
   const authCount = BigInt(identity[5])
   const days = await pc
     .readContract({ address: GD.identity, abi: identityExpiryAbi, functionName: 'reverifyDaysOptions', args: [authCount] })

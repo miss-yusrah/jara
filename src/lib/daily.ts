@@ -200,9 +200,12 @@ export async function runDailyForAll(notify: (user: User, text: string) => Promi
       if (r.claimed > 0n || r.paid.length) await notify(user, r.message)
       results.push({ userId: user.id, ok: r.claimStatus !== 'gas_low', claimStatus: r.claimStatus })
     } catch (err) {
-      console.error('[daily] failed for', user.id, err instanceof Error ? err.name : 'UnknownError')
+      // Paused until they renew their face check or reconnect: counted below, not logged one by one.
+      if (!(err instanceof WalletLinkError)) console.error('[daily] failed for', user.id, err instanceof Error ? err.name : 'UnknownError')
       results.push({ userId: user.id, ok: false, claimStatus: err instanceof WalletLinkError ? 'reconnect' : undefined, error: err instanceof Error ? err.message : String(err) })
     }
   }
+  const paused = results.filter((r) => r.claimStatus === 'reconnect').length
+  if (paused) console.warn(`[daily] ${paused} accounts paused: face check expired or wallet link changed`)
   return results
 }
