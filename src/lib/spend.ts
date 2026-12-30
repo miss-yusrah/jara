@@ -32,10 +32,10 @@ import { addCredit, creditWei, poolsFor } from './credit'
 export type SpendMode = 'wallet' | 'jar'
 
 /**
- * Spending limit people approve at setup (and each time they raise it). G$ 10,000 so the smallest electricity
- * purchase (₦1,000, about G$ 6,800 in Dec 2026) fits; at G$ 5,000 it never could.
+ * Spending limit people approve at setup (and each time they raise it). G$ 15,000 (raised from 10,000 in
+ * Dec 2026), so the smallest electricity purchase (₦1,000, about G$ 6,800 in Dec 2026) fits with room to spare.
  */
-export const DEFAULT_LIMIT_GD = 10_000
+export const DEFAULT_LIMIT_GD = 15_000
 
 export class PaymentFailedError extends Error {
   constructor(detail = 'The transfer failed.') {
