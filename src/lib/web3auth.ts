@@ -13,8 +13,6 @@ const RPC = 'https://forno.celo.org'
 const RESUME_KEY = 'jara:w3a-connecting'
 // How long a login that left the page (phone redirect) may take to come back and still carry on.
 const RESUME_TTL_MS = 10 * 60_000
-const SESSION_DAYS = Number(process.env.NEXT_PUBLIC_WEB3AUTH_SESSION_DAYS)
-const SESSION_TIME = Number.isFinite(SESSION_DAYS) && SESSION_DAYS > 0 ? Math.round(Math.min(30, SESSION_DAYS) * 86_400) : 0
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the SDK's types are loaded lazily
 type Web3AuthInstance = any
@@ -53,11 +51,8 @@ async function getWeb3Auth(): Promise<Web3AuthInstance> {
       // to the MetaMask app that phone Chrome blocks without a tap, so it hung on "Connecting…".
       // Every Jara approval switches to Celo itself, on the person's tap.
       defaultChainId: `0x${(mobile ? mainnet : celo).id.toString(16)}`,
-      // How long a wallet sign-in lasts before Web3Auth asks for Google or an email code again. Unset,
-      // the project's default (about a day) applies, so people claiming daily sign in again every day.
-      // Opt-in: asking for more than the Web3Auth plan allows makes social login fail (error 1003), so
-      // set NEXT_PUBLIC_WEB3AUTH_SESSION_DAYS, rebuild, try a Gmail sign-in, and unset it if that fails.
-      ...(SESSION_TIME && { sessionTime: SESSION_TIME }),
+      // No sessionTime on purpose: asking for more than the Web3Auth plan allows makes email and Google
+      // login fail (error 1003). The project's default (about a day) applies.
       // Phone browsers block popups: log in by redirect and come back.
       ...(isMobileBrowser() && { uiConfig: { uxMode: 'redirect' as const } }),
     })
