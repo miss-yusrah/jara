@@ -7,7 +7,8 @@ import { forwardToOwner } from '../spend'
 import { AI_TOOLS } from '../ai-tools'
 import { getJars, jarDueAt, moveToJar, snapshot, syncJars, withUserLock } from '../jars'
 import { collectRewards } from '../rewards'
-import { runAgentJobs } from './jobs'
+import { WalletLinkError } from '../wallet-authorization'
+import { remindToVerify, runAgentJobs } from './jobs'
 import { JAR_INFO, isBillKind, getUserById, listConnectedUsers, logActivity, updateUser, type User } from '../users'
 
 // The agent's own work loop. Runs on a schedule (cron) without the user asking:
@@ -103,6 +104,7 @@ export async function runAgent(
 
 export async function runAgentForAll(notify: (user: User, text: string) => Promise<void>) {
   const results: { userId: string; ok: boolean; steps?: number; error?: string }[] = []
+  let paused = 0
   for (const user of await listConnectedUsers()) {
     try {
       const r = await runAgent(user.id, { scheduled: true })
@@ -110,9 +112,18 @@ export async function runAgentForAll(notify: (user: User, text: string) => Promi
       for (const n of r.notices) await notify(user, n)
       results.push({ userId: user.id, ok: true, steps: r.steps.length })
     } catch (err) {
-      console.error('[agent] run failed for', user.id, err)
+      if (err instanceof WalletLinkError) {
+        // Usually an expired face check. Nothing else can run until they renew, so tell them.
+        paused++
+        try {
+          for (const n of await withUserLock(user.id, () => remindToVerify(user))) if (n.message) await notify(user, n.message)
+        } catch (e) {
+          console.error('[agent] reminder failed for', user.id, e)
+        }
+      } else console.error('[agent] run failed for', user.id, err)
       results.push({ userId: user.id, ok: false, error: err instanceof Error ? err.message : String(err) })
     }
   }
+  if (paused) console.warn(`[agent] ${paused} accounts paused: face check expired or wallet link changed`)
   return results
 }

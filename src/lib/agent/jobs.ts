@@ -13,7 +13,8 @@ import { chat } from './llm'
 //   EXAM PREP   a short daily drill for their exam (WAEC, JAMB…) until exam day, paid from the AI jar
 //   SCOUT       real opportunities (scholarships, internships, fellowships) from public feeds, matched
 //               to their interests every few days; paid only when something matches
-//   VERIFY      a free warning before their GoodDollar face check expires and daily claims stop
+//   VERIFY      a free warning before their GoodDollar face check expires and daily claims stop, then up
+//               to three reminders once it has
 
 export const EXAMS = EXAM_OPTIONS
 export type Exam = (typeof EXAMS)[number]
@@ -25,6 +26,7 @@ const DAY = 86_400_000
 const SCOUT_EVERY = 3 * DAY
 const VERIFY_WARN_BEFORE = 7 * DAY
 const VERIFY_REPEAT = 3 * DAY
+const VERIFY_EXPIRED_MAX = 3
 
 export interface AgentJobs {
   examOn: boolean
@@ -37,6 +39,8 @@ export interface AgentJobs {
   scoutInterests: string | null
   scoutLastAt: number | null
   verifyWarnedAt: number | null
+  /** Reminders sent since the face check expired. */
+  verifyExpiredSent: number
 }
 
 export interface JobNotice {
@@ -62,6 +66,7 @@ export async function getJobs(userId: string): Promise<AgentJobs> {
     scoutInterests: (r?.scout_interests as string | null) ?? null,
     scoutLastAt: r?.scout_last_at == null ? null : Number(r.scout_last_at),
     verifyWarnedAt: r?.verify_warned_at == null ? null : Number(r.verify_warned_at),
+    verifyExpiredSent: Number(r?.verify_expired_sent ?? 0),
   }
 }
 
@@ -77,6 +82,7 @@ export async function saveJobs(userId: string, patch: Partial<AgentJobs>) {
   if ('scoutInterests' in patch) cols.scout_interests = patch.scoutInterests ?? null
   if ('scoutLastAt' in patch) cols.scout_last_at = patch.scoutLastAt ?? null
   if ('verifyWarnedAt' in patch) cols.verify_warned_at = patch.verifyWarnedAt ?? null
+  if ('verifyExpiredSent' in patch) cols.verify_expired_sent = patch.verifyExpiredSent ?? 0
   const keys = Object.keys(cols)
   if (!keys.length) return
   await run('INSERT OR IGNORE INTO agent_jobs (user_id) VALUES (?)', [userId])
@@ -103,7 +109,7 @@ export function lagosDay(offsetDays = 0): string {
 }
 
 export function lagosHour(): number {
-  return Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', hourCycle: 'h23' }).format(new Date()))
+  return Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', hourCycle: 'h23' }).format(new Date(Date.now())))
 }
 
 export function daysUntil(date: string, today = lagosDay()): number {
@@ -314,7 +320,9 @@ const expiryCache = new Map<string, { at: number; value: number | null }>()
 export async function verificationStatus(user: User): Promise<{ expiresAt: number | null }> {
   if (serverConfig().chain.mode !== 'celo' || !user.rootAddress || !user.connected) return { expiresAt: null }
   const hit = expiryCache.get(user.rootAddress)
-  if (hit && Date.now() - hit.at < 60 * 60_000) return { expiresAt: hit.value }
+  // An expired date is only kept for a minute: they may have just renewed.
+  const keep = hit?.value && hit.value <= Date.now() ? 60_000 : 60 * 60_000
+  if (hit && Date.now() - hit.at < keep) return { expiresAt: hit.value }
   try {
     const value = await verificationExpiresAt(user.rootAddress)
     expiryCache.set(user.rootAddress, { at: Date.now(), value })
@@ -330,17 +338,21 @@ export async function verificationReminder(user: User, jobs: AgentJobs): Promise
   if (!expiresAt) return null
   const left = expiresAt - Date.now()
   if (left > VERIFY_WARN_BEFORE) {
-    if (jobs.verifyWarnedAt) await saveJobs(user.id, { verifyWarnedAt: null })
+    if (jobs.verifyWarnedAt || jobs.verifyExpiredSent) await saveJobs(user.id, { verifyWarnedAt: null, verifyExpiredSent: 0 })
     return null
   }
-  if (jobs.verifyWarnedAt && Date.now() - jobs.verifyWarnedAt < VERIFY_REPEAT) return null
-  await saveJobs(user.id, { verifyWarnedAt: Date.now() })
+  const expired = left <= 0
+  if (expired && jobs.verifyExpiredSent >= VERIFY_EXPIRED_MAX) return null
+  // The first "expired" message doesn't wait for a recent "expires soon" one.
+  const firstExpired = expired && jobs.verifyExpiredSent === 0
+  if (!firstExpired && jobs.verifyWarnedAt && Date.now() - jobs.verifyWarnedAt < VERIFY_REPEAT) return null
+  await saveJobs(user.id, { verifyWarnedAt: Date.now(), verifyExpiredSent: expired ? jobs.verifyExpiredSent + 1 : 0 })
   const when = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'long' }).format(new Date(expiresAt))
-  if (left <= 0) {
+  if (expired) {
     return {
       lane: 'save',
-      text: 'Your GoodDollar face check has expired, so daily claims are paused',
-      message: `⚠️ Your GoodDollar face check has expired, so I can’t claim your daily G$ for now. Renew it here with your same wallet:\n${serverConfig().appUrl}/app#automations\n\nPlease don’t verify in a new GoodWallet: a new wallet gets rejected as a duplicate face. It takes a minute, and I’ll start claiming again right after.`,
+      text: 'Your GoodDollar face check has expired, so daily claims and bill payments are paused',
+      message: `⚠️ Your GoodDollar face check has expired, so I can’t claim your daily G$ or pay your bills for now. Renew it here with your same wallet:\n${serverConfig().appUrl}/app#automations\n\nPlease don’t verify in a new GoodWallet: a new wallet gets rejected as a duplicate face. It takes a minute, and I’ll carry on again right after.`,
     }
   }
   const days = Math.max(1, Math.ceil(left / DAY))
@@ -363,12 +375,21 @@ export async function saveToChat(userId: string, text: string) {
  * (7am–9pm Lagos) so nobody gets a drill at 1am; a run the user starts acts now.
  */
 export async function runAgentJobs(user: User, opts: { scheduled?: boolean } = {}): Promise<JobNotice[]> {
+  return runJobs(user, [verificationReminder, examDrill, opportunityScout], opts)
+}
+
+/** For someone whose wallet link no longer checks out: only the free reminder, nothing that spends. */
+export async function remindToVerify(user: User): Promise<JobNotice[]> {
+  return runJobs(user, [verificationReminder], { scheduled: true })
+}
+
+async function runJobs(user: User, jobs: ((user: User, jobs: AgentJobs) => Promise<JobNotice | null>)[], opts: { scheduled?: boolean }): Promise<JobNotice[]> {
   if (opts.scheduled) {
     const h = lagosHour()
     if (h < 7 || h >= 21) return []
   }
   const notices: JobNotice[] = []
-  for (const job of [verificationReminder, examDrill, opportunityScout]) {
+  for (const job of jobs) {
     try {
       const n = await job(user, await getJobs(user.id))
       if (n?.message) await saveToChat(user.id, n.message)

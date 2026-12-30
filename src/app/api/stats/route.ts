@@ -3,7 +3,7 @@ import { run } from '@/lib/db'
 import { streakStats } from '@/lib/streak/service'
 import { creditTotals } from '@/lib/credit'
 import { campaignTotals } from '@/lib/airtime-campaign'
-import { claimWeekTotals } from '@/lib/claim-week'
+import { claimWeekPublic, claimWeekTotals } from '@/lib/claim-week'
 import { backfillExamResults } from '@/lib/exam-results'
 
 export const dynamic = 'force-dynamic'
@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic'
 // Public numbers for the GoodBuilders shared dashboard: users, transactions, G$ activity.
 export async function GET() {
   await backfillExamResults().catch(() => {})
-  const [users, connected, acts, campusStreak, jaraCredit, airtimeCampaign, claimWeek, exams, results, notes, pidgin] = await Promise.all([
+  const [users, connected, acts, campusStreak, jaraCredit, airtimeCampaign, claimWeek, claimWeeks, exams, results, notes, pidgin] = await Promise.all([
     run('SELECT COUNT(*) AS n FROM users'),
     run('SELECT COUNT(*) AS n FROM users WHERE connected = 1'),
     run(`SELECT type, COUNT(*) AS n, COALESCE(SUM(CAST(amount_wei AS REAL)), 0) AS wei, COALESCE(SUM(amount_ngn), 0) AS ngn
@@ -20,6 +20,7 @@ export async function GET() {
     creditTotals().catch(() => null),
     campaignTotals().catch(() => null),
     claimWeekTotals().catch(() => null),
+    claimWeekPublic().then((c) => c.weeks).catch(() => null),
     run("SELECT COUNT(*) AS papers, COUNT(DISTINCT user_id) AS people FROM ai_runs WHERE tool = 'exam' AND demo = 0"),
     run('SELECT COUNT(*) AS n, COALESCE(SUM(score), 0) AS score, COALESCE(SUM(total), 0) AS total FROM exam_results'),
     run('SELECT COUNT(*) AS n, COUNT(DISTINCT user_id) AS people FROM notes'),
@@ -44,8 +45,8 @@ export async function GET() {
     jaraCredit,
     // Free airtime campaign: welcome gifts (and the daily spin it had until Claim Week replaced it).
     airtimeCampaign,
-    // Claim Week: days people claimed their own G$ for the weekly leaderboard, by how many people; prizes.
-    claimWeek,
+    // Claim Week: prizes given in all, and each week's record (players, who qualified, prizes added so far).
+    claimWeek: claimWeek ? { ...claimWeek, weeks: claimWeeks } : null,
     // Exam practice papers bought from the AI jar, by how many people; finished papers and their average score.
     examPractice: {
       papers: Number(exams.rows[0].papers), people: Number(exams.rows[0].people),

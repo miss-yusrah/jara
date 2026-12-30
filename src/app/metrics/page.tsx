@@ -8,16 +8,33 @@ export const dynamic = 'force-dynamic'
 
 export const metadata: Metadata = {
   title: 'Jara metrics',
-  description: 'Live numbers from Jara: GoodDollar users, G$ moved through Jara, G$ claimed, airtime and data paid, cash outs, exam practice, the study library and the Jara Streak bounty.',
+  description: 'Live numbers from Jara: GoodDollar users, G$ moved through Jara, G$ claimed, airtime and data paid, cash outs, exam practice, the study library and Jara’s bounties, past and present.',
 }
 
 const fmt = (v: number) => v.toLocaleString('en-US')
 const naira = (v: number) => `₦${Math.round(v).toLocaleString('en-NG')}`
 const eyebrow = 'text-[11px] font-bold tracking-[0.14em] text-forest/70 uppercase'
+const lagos = (at: number, opts: Intl.DateTimeFormatOptions) => new Date(at).toLocaleString('en-GB', { timeZone: 'Africa/Lagos', ...opts })
+const shortDate = (at: number) => lagos(at, { day: 'numeric', month: 'short' })
+const endsAt = (at: number) => lagos(at, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', hour12: true })
 
 export default async function MetricsPage() {
   const m = await publicMetrics()
   const b = m.bounty
+  const cw = m.claimWeek
+  const thisWeek = cw?.phase === 'live' ? cw.weeks.find((w) => !w.ended) ?? null : null
+  const streakLive = b && b.status !== 'ended' && !thisWeek ? b : null
+  // Finished bounties, newest first: each ended Claim Week, then the Jara Streak campus bounty once it closed.
+  const past = [
+    ...(cw?.weeks ?? []).filter((w) => w.ended).reverse().map((w) => ({
+      key: `claim-week-${w.week}`, name: `Claim Week ${w.week}`, start: w.start, end: w.end, players: fmt(w.players),
+      prizes: w.winners > 0 ? `G$ ${fmt(w.givenGd)} to ${fmt(w.winners)} winner${w.winners === 1 ? '' : 's'}` : 'added as winners open Jara',
+    })),
+    ...(b && b.status === 'ended' ? [{
+      key: 'campus-streak', name: 'Jara Streak campus bounty', start: b.startAt, end: b.endAt,
+      players: `${fmt(b.players)}${b.campuses ? ` from ${fmt(b.campuses)} campuses` : ''}`, prizes: `G$ ${fmt(b.answerGdEarned + b.prizesPaidGd)} won`,
+    }] : []),
+  ]
   const airtimeData = { count: m.airtime.count + m.data.count, gd: m.airtime.gd + m.data.gd, ngn: m.airtime.ngn + m.data.ngn }
   const c = m.circulation
   const contract = telemetryConfig().address
@@ -120,6 +137,8 @@ export default async function MetricsPage() {
           <Row k="Verified GoodDollar wallet" v={fmt(m.users.goodDollar)} />
           <Row k="Joined by buying through a partner app" v={fmt(m.users.viaPartners)} />
           <Row k="New in the last 7 days" v={fmt(m.users.newThisWeek)} />
+          <Row k="First G$ claim in the last 7 days" v={fmt(m.users.firstClaimThisWeek)} />
+          <Row k="First airtime in the last 7 days" v={fmt(m.users.firstAirtimeThisWeek)} />
           <Row k="People who claimed G$" v={fmt(m.claims.people)} />
         </Card>
         <Card title="Bills paid with G$" icon="bolt">
@@ -173,27 +192,59 @@ export default async function MetricsPage() {
         <div className="app-card p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
-              <Icon name="flame" className="h-5 w-5 text-forest" /> Jara Streak campus bounty
+              <Icon name="flame" className="h-5 w-5 text-forest" /> {thisWeek ? 'Claim Week bounty' : streakLive ? 'Jara Streak campus bounty' : 'Bounties'}
             </h2>
-            {b && <span className="rounded-full bg-[#edf2e8] px-3 py-1 text-xs font-bold text-forest">{b.status === 'live' ? 'Live now' : b.status === 'soon' ? 'Starting soon' : 'Ended'}</span>}
+            {(thisWeek || streakLive) && <span className="rounded-full bg-[#edf2e8] px-3 py-1 text-xs font-bold text-forest">{streakLive?.status === 'soon' ? 'Starting soon' : 'Live now'}</span>}
           </div>
-          {b ? (
+          {thisWeek && cw ? (
             <>
               <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <Stat label="Players" value={fmt(b.players)} sub={b.campuses ? `from ${fmt(b.campuses)} campuses` : undefined} />
-                <Stat label="Runs played" value={fmt(b.runs)} sub={`${fmt(b.answers)} answers, ${fmt(b.correct)} correct`} />
-                <Stat label="Longest streak" value={fmt(b.longestStreak)} sub="correct answers in a row" />
-                <Stat label="G$ won so far" value={`G$ ${fmt(b.answerGdEarned + b.prizesPaidGd)}`} sub={`G$ ${fmt(b.answerGdSent)} already sent to wallets`} />
-              </div>
-              <div className="mt-5">
-                <Progress label="Answer pool used" used={b.answerGdEarned} total={b.answerPoolGd} />
+                <Stat label="Players this week" value={fmt(thisWeek.players)} sub="claimed their own G$ at least once" />
+                <Stat label="Prize pool" value={naira(cw.poolNgn)} sub="of airtime or data, every week" />
+                <Stat label="Week" value={`${thisWeek.week} of ${cw.totalWeeks}`} sub={`ends ${endsAt(thisWeek.end)}`} />
+                <Stat label="Prizes given" value={`G$ ${fmt(cw.weeks.reduce((sum, w) => sum + w.givenGd, 0))}`} sub="as airtime credit, all weeks so far" />
               </div>
               <p className="mt-4 text-sm text-ink/55">
-                Top-{b.winners} prize pool: G$ {fmt(b.prizePoolGd)}{b.prizesPaidGd > 0 ? `, G$ ${fmt(b.prizesPaidGd)} claimed` : ', paid when the bounty closes'}.
+                This week so far: {fmt(thisWeek.streakers)} on a {cw.streakNeeded}-day streak, {fmt(thisWeek.spenders)} with {cw.spendsNeeded}+ purchases and {fmt(thisWeek.students)} with {cw.papersNeeded} papers and {cw.notesNeeded} notes.
+                {' '}Top-{cw.topPlaces} claimers share {naira(cw.topNgn)}; the streak, shoppers&apos; and study prizes ({naira(cw.streakNgn)}, {naira(cw.spendersNgn)} and {naira(cw.studyNgn)}) are split equally.
+              </p>
+            </>
+          ) : streakLive ? (
+            <>
+              <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Stat label="Players" value={fmt(streakLive.players)} sub={streakLive.campuses ? `from ${fmt(streakLive.campuses)} campuses` : undefined} />
+                <Stat label="Runs played" value={fmt(streakLive.runs)} sub={`${fmt(streakLive.answers)} answers, ${fmt(streakLive.correct)} correct`} />
+                <Stat label="Longest streak" value={fmt(streakLive.longestStreak)} sub="correct answers in a row" />
+                <Stat label="G$ won so far" value={`G$ ${fmt(streakLive.answerGdEarned + streakLive.prizesPaidGd)}`} sub={`G$ ${fmt(streakLive.answerGdSent)} already sent to wallets`} />
+              </div>
+              <div className="mt-5">
+                <Progress label="Answer pool used" used={streakLive.answerGdEarned} total={streakLive.answerPoolGd} />
+              </div>
+              <p className="mt-4 text-sm text-ink/55">
+                Top-{streakLive.winners} prize pool: G$ {fmt(streakLive.prizePoolGd)}{streakLive.prizesPaidGd > 0 ? `, G$ ${fmt(streakLive.prizesPaidGd)} claimed` : ', paid when the bounty closes'}.
               </p>
             </>
           ) : (
             <p className="mt-3 text-sm text-ink/55">No bounty running right now.</p>
+          )}
+          {past.length > 0 && (
+            <details className="mt-4 text-sm">
+              <summary className="cursor-pointer font-semibold text-ink/60">Past bounties ({fmt(past.length)})</summary>
+              <div className="mt-3 max-h-72 overflow-auto">
+                <table className="w-full text-left tabular-nums">
+                  <thead className="text-xs text-ink/50">
+                    <tr><th className="py-1 font-semibold">Bounty</th><th className="font-semibold">Dates</th><th className="font-semibold">Players</th><th className="font-semibold">Prizes</th></tr>
+                  </thead>
+                  <tbody>
+                    {past.map((p) => (
+                      <tr key={p.key} className="border-t border-ink/8">
+                        <td className="py-1">{p.name}</td><td>{shortDate(p.start)} – {shortDate(p.end - 1)}</td><td>{p.players}</td><td>{p.prizes}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
           )}
         </div>
 

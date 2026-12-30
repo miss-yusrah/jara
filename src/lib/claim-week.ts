@@ -341,3 +341,64 @@ export async function claimWeekTotals() {
     FROM credit_entries WHERE pool = 'airtime'`)).rows[0]
   return { prizes: Number(r.prizes), people: Number(r.people), grantedGd: Math.round(Number(r.granted) / 1e18) }
 }
+
+export interface ClaimWeekRecord {
+  week: number
+  start: number
+  end: number
+  ended: boolean
+  /** People on the claimers' board (claimed their own G$ at least once that week). */
+  players: number
+  spenders: number
+  streakers: number
+  students: number
+  /** People given a prize for that week so far, and the airtime credit added (prizes are added as winners open Jara). */
+  winners: number
+  givenGd: number
+}
+
+/** For /metrics and the stats: every Claim Week so far, totals only (no names or wallets), and the rules. */
+export async function claimWeekPublic(now = Date.now()) {
+  const cfg = claimWeekConfig()
+  const weeks: ClaimWeekRecord[] = []
+  for (let w = weekOf(cfg.startAt), i = 1; w.start < cfg.endAt && w.start <= now && i <= 60; w = weekOf(w.end), i++) {
+    const win = window(w)
+    if (!win) continue
+    const [list, given] = await Promise.all([
+      players(w),
+      run(`SELECT COUNT(DISTINCT user_id) AS people, COALESCE(SUM(CAST(amount_wei AS REAL)), 0) AS wei FROM credit_entries
+            WHERE pool = 'airtime' AND id LIKE 'claimweek-%' AND id LIKE ?`, [`%:${w.start}`]),
+    ])
+    weeks.push({
+      week: i,
+      start: win.from,
+      end: win.to,
+      ended: now >= win.to,
+      players: list.filter((p) => p.days > 0).length,
+      spenders: list.filter((p) => p.spends >= cfg.spendsNeeded).length,
+      streakers: list.filter((p) => p.streak >= cfg.streakNeeded).length,
+      students: list.filter((p) => p.papers >= cfg.papersNeeded && p.notes >= cfg.notesNeeded).length,
+      winners: Number(given.rows[0]?.people ?? 0),
+      givenGd: Math.round(Number(given.rows[0]?.wei ?? 0) / 1e18),
+    })
+  }
+  let totalWeeks = 0
+  for (let w = weekOf(cfg.startAt); w.start < cfg.endAt && totalWeeks < 60; w = weekOf(w.end)) totalWeeks++
+  return {
+    phase: claimWeekPhase(now),
+    totalWeeks,
+    startAt: cfg.startAt,
+    endAt: cfg.endAt,
+    poolNgn: cfg.poolNgn,
+    topPlaces: cfg.topPrizesNgn.length,
+    topNgn: cfg.topPrizesNgn.reduce((a, b) => a + b, 0),
+    spendersNgn: cfg.spendersNgn,
+    streakNgn: cfg.streakNgn,
+    studyNgn: cfg.studyNgn,
+    spendsNeeded: cfg.spendsNeeded,
+    streakNeeded: cfg.streakNeeded,
+    papersNeeded: cfg.papersNeeded,
+    notesNeeded: cfg.notesNeeded,
+    weeks,
+  }
+}

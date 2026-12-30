@@ -103,7 +103,7 @@ test('both accounts spend from the current shared balance, and each retry charge
     const requestA = { id: `${a.id}:shared-first`, jar: 'ai' }
     const first = await spendGd(a, gd(100), requestA)
     assert.deepEqual(await spendGd(a, gd(100), requestA), first)
-    await assert.rejects(spendGd(b, gd(100), { id: `${b.id}:too-much`, jar: 'ai' }), /One wallet must cover/)
+    await assert.rejects(spendGd(b, gd(100), { id: `${b.id}:too-much`, jar: 'ai' }), /one wallet has to pay the whole amount|but your wallet has|spending limit/)
     const requestB = { id: `${b.id}:shared-second`, jar: 'ai' }
     const second = await spendGd(b, gd(50), requestB)
     assert.deepEqual(await spendGd(b, gd(50), requestB), second)

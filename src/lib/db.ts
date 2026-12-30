@@ -435,6 +435,8 @@ async function connect(): Promise<Client> {
     'ALTER TABLE users ADD COLUMN last_seen_at INTEGER',
     // G$ from daily claims not yet shared into jars: only this part is split with the AI jar (jars.ts syncJars).
     "ALTER TABLE users ADD COLUMN claim_unsplit_wei TEXT NOT NULL DEFAULT '0'",
+    // "Your face check has expired" messages sent since it expired (agent/jobs.ts).
+    'ALTER TABLE agent_jobs ADD COLUMN verify_expired_sent INTEGER NOT NULL DEFAULT 0',
   ]) {
     try {
       await client.execute(sql)

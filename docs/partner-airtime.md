@@ -41,7 +41,8 @@ All calls send `Authorization: Bearer <partner key>`, server to server (never fr
 
 ## Safety (same rules as `payBill` in `src/lib/bills.ts`)
 - The provider reference is saved before the purchase is sent. A provider error or timeout stays `submitted`
-  and is re-checked by reference; Jara never buys twice and never guesses a refund. `not_found` is left for an operator.
+  and is re-checked by reference; Jara never buys twice and never guesses a refund. `not_found` is left for an operator,
+  unless the provider first refused the purchase because Jara's own account was out of money or restricted: that was never bought, so it is refunded at once.
 - Only a provider's confirmed failure, a payment that arrived after the quote expired, or bills being switched off
   refunds the G$, always to the paying wallet, through `sendGdFromTreasury` with the durable id `partner-refund:<order id>`.
 - Keys are compared by SHA-256 with `timingSafeEqual`; per-partner rate limits (quote/confirm 120, status 600 per 10 min);

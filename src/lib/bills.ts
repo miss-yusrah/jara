@@ -21,7 +21,9 @@ import { atomic } from './db'
 import { run } from './db'
 import { billPurchaseProblem, serverConfig, testNumbersAllowed } from './env'
 import { getJars, syncJars, withUserLock } from './jars'
-import { gdForNgn } from './price'
+import { creditWei, poolsFor } from './credit'
+import { gdForNgn, gdForNgnPlain } from './price'
+import { afterStatusCheck, alertProviderRefusal } from './provider-refusal'
 import { getProviderByName, getTopupProvider, type TopupResult } from './providers'
 import { sendMessage } from './telegram'
 import { getUserById, updateActivity, type PendingAction, type User } from './users'
@@ -91,8 +93,22 @@ export async function prepareBill(
     action.meterNumber = meter
   }
   if (action.amountNgn > maxBillNgn) return { error: `I can only pay up to ${formatNgn(maxBillNgn)} at once for now.` }
-  action.quoteWei = String(await gdForNgn(action.amountNgn))
+  action.quoteWei = String(await prizeQuote(user, action) ?? await gdForNgn(action.amountNgn))
   return { action }
+}
+
+/**
+ * A bill paid with Jara credit (Claim Week prizes, the campaign's free airtime, other giveaways) is paid with
+ * Jara's own money, so it costs the plain G$ price with no spread, and a winner can spend the whole prize:
+ * airtime and data from airtime or general credit, electricity from general credit. When the credit falls
+ * just short (the G$ price moved since it was shown, by up to 2%), the purchase takes all of it. Otherwise
+ * (credit well short) the usual price applies and the wallet pays the rest.
+ */
+async function prizeQuote(user: User, action: PendingAction): Promise<bigint | null> {
+  const [plain, ...pools] = await Promise.all([gdForNgnPlain(action.amountNgn), ...poolsFor(action.kind).map((pool) => creditWei(user.id, undefined, pool))])
+  const credit = pools.reduce((sum, wei) => sum + wei, 0n)
+  if (credit <= 0n || credit * 100n < plain * 98n) return null
+  return credit < plain ? credit : plain
 }
 
 function matchPlanName<T extends { name: string }>(plans: T[], name?: string): T | undefined {
@@ -188,8 +204,9 @@ export async function payBill(user: User, action: PendingAction): Promise<BillRe
         data.outcome = { state: 'pending', reference: data.reference }
       }
       await request.save(data)
+      void alertProviderRefusal(data.provider, data.outcome)
     } else if (data.phase === 'submitted' && data.outcome?.state !== 'success' && data.outcome?.state !== 'failed') {
-      data.outcome = await provider.getStatus(data.reference).catch(() => ({ state: 'pending' as const, reference: data.reference }))
+      data.outcome = afterStatusCheck(data.outcome, await provider.getStatus(data.reference).catch(() => ({ state: 'pending' as const, reference: data.reference })))
       await request.save(data)
     }
     const explorerUrl = txHash && serverConfig().chain.mode === 'celo' ? CELOSCAN_TX(txHash) : undefined
@@ -295,8 +312,9 @@ async function settleLegacyBill(user: User, row: import('@libsql/client').Row) {
 }
 
 // ── Support: bills stuck at "processing" ──────────────────────────────────────────────────────────
-// A purchase the provider turned away with an error (for example a low FalconPay balance) stays
-// processing forever: an error never proves it failed, so Jara never resends or refunds on its own.
+// A purchase the provider turned away with an unclear error stays processing: an error never proves it
+// failed, so Jara never resends or refunds on its own. (A low or restricted FalconPay account is clear:
+// see provider-refusal.ts. Those are refunded without anyone's help.)
 // An operator resolves those here, after checking the provider's dashboard.
 
 const STUCK_MIN_AGE_MS = 10 * 60_000

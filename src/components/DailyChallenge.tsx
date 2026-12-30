@@ -1,11 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { createPublicClient, createWalletClient, custom, type Address, type Hex } from 'viem'
+import { createWalletClient, custom, type Address, type Hex } from 'viem'
 import { celo } from 'viem/chains'
 import { challengeAbi, type ChallengeView } from '@/lib/daily-challenge-shared'
 import { readApiResponse } from '@/lib/api-response'
 import { getWalletProvider } from '@/lib/web3auth'
+import { celoReads, ensureCelo } from '@/lib/celo-wallet'
 import { walletErrorMessage } from '@/lib/wallet-connect'
 import { NETWORKS, NETWORK_INFO } from '@/lib/catalog'
 import { Icon } from './Icon'
@@ -79,9 +80,9 @@ export function DailyChallenge({ rootAddress }: { rootAddress: string | null }) 
       const [account] = await wallet.requestAddresses()
       if (!account || account.toLowerCase() !== rootAddress.toLowerCase())
         throw new Error('Switch to the verified wallet connected to your Jara account.')
-      await wallet.switchChain({ id: celo.id }).catch(() => wallet.addChain({ chain: celo }))
-      // Reads use the selected wallet's Celo transport; no server-owned sender or relay.
-      const pub = createPublicClient({ chain: celo, transport: custom(provider) })
+      await ensureCelo(wallet)
+      // Checked on Celo itself, never through the wallet (which may still answer for another network).
+      const pub = celoReads
       const pendingKey = `jara:daily-entry:${current.contract}:${account.toLowerCase()}:${current.day}`
       let pending: Hex | null = null
       try {

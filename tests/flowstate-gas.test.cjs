@@ -73,6 +73,7 @@ beforeEach(async () => {
   balance = 0n; gasUnits = 150_000n; canTop = false; whitelisted = root; votingPower = 10n; sent = []
   user = { id: `u-${Math.random().toString(36).slice(2)}`, connected: true, rootAddress: root }
   await run('DELETE FROM chain_transactions')
+  chain.resetFaucetPause()
 })
 after(async () => { global.fetch = originalFetch; (await db()).close(); rmSync(directory, { recursive: true, force: true }) })
 
@@ -106,6 +107,23 @@ test('GoodDollar’s free faucet is used before the treasury', async () => {
     assert.equal(await chain.sponsorWalletCall(root, { to: flow.FLOW_COUNCIL, data: vote }, 'op-c'), true)
   } finally { outbox.durableTransaction = realDurable }
   assert.deepEqual(sent.map((s) => s.to), [chain.GD.faucet])
+})
+
+test('after the faucet fails, the treasury pays straight away for a while', async () => {
+  canTop = true
+  const realDurable = outbox.durableTransaction
+  let faucetTries = 0
+  outbox.durableTransaction = async (id, key, input) => {
+    if (input.to === chain.GD.faucet) { faucetTries++; throw new Error('arithmetic underflow') }
+    return realDurable(id, key, input)
+  }
+  try {
+    assert.equal(await chain.sponsorWalletCall(root, { to: flow.FLOW_COUNCIL, data: vote }, 'op-f1'), true)
+    balance = 0n
+    assert.equal(await chain.sponsorWalletCall(root, { to: flow.FLOW_COUNCIL, data: vote }, 'op-f2'), true)
+  } finally { outbox.durableTransaction = realDurable }
+  assert.equal(faucetTries, 1)
+  assert.deepEqual(sent.map((s) => s.id), ['gas:op-f1', 'gas:op-f2'])
 })
 
 test('an abnormal fee is refused instead of draining the treasury', async () => {

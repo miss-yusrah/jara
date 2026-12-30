@@ -31,8 +31,11 @@ import { addCredit, creditWei, poolsFor } from './credit'
 
 export type SpendMode = 'wallet' | 'jar'
 
-/** Spending limit people approve at setup (and each time they raise it). */
-export const DEFAULT_LIMIT_GD = 5000
+/**
+ * Spending limit people approve at setup (and each time they raise it). G$ 15,000 (raised from 10,000 in
+ * Dec 2026), so the smallest electricity purchase (₦1,000, about G$ 6,800 in Dec 2026) fits with room to spare.
+ */
+export const DEFAULT_LIMIT_GD = 15_000
 
 export class PaymentFailedError extends Error {
   constructor(detail = 'The transfer failed.') {
@@ -60,6 +63,26 @@ export interface SpendingPower {
 
 const min = (a: bigint, b: bigint) => (a < b ? a : b)
 const pos = (a: bigint) => (a > 0n ? a : 0n)
+
+/**
+ * Why no single wallet can pay, in plain words: not enough G$, or the spending limit the person approved
+ * (total or today's part of it). Says where to fix it: the profile opens from their initial at the top right.
+ */
+export function cannotCoverMessage(user: User, p: SpendingPower, needWei: bigint, owedFromWallet: bigint): string {
+  const cost = gdText(needWei)
+  const held = owedFromWallet > 0n ? ` (${gdText(owedFromWallet)} is held back for old network fees)` : ''
+  const walletFree = pos(p.walletWei - owedFromWallet)
+  if (walletFree < needWei) {
+    if (!user.claimerActive && p.agentAvailWei > 0n) {
+      return `This costs ${cost}. Your Jara-managed wallet has ${gdText(p.agentAvailWei)} and your own wallet ${gdText(walletFree)}${held}, and one wallet has to pay the whole amount. Nothing was charged. Open your profile (your initial at the top right) and tap “Send it to my wallet”, or choose a smaller amount.`
+    }
+    return `This costs ${cost}, but your wallet has ${gdText(walletFree)}${held}. Nothing was charged. Add G$ to your wallet (or claim today’s G$), or choose a smaller amount.`
+  }
+  if (p.allowanceWei === 0n) {
+    return `This costs ${cost}, but Jara isn’t allowed to spend from your wallet yet. Nothing was charged. Open your profile (your initial at the top right), tap “Let Jara spend”, approve it in your wallet, then try again.`
+  }
+  return `This costs ${cost}, but your spending limit lets Jara use only ${gdText(pos(min(p.allowanceWei, p.walletWei) - owedFromWallet))} more today${held}. Nothing was charged. Open your profile (your initial at the top right), tap “Raise limit”, approve it in your wallet, then try again.`
+}
 
 export async function getGasOwed(userId: string): Promise<bigint> {
   const r = await run('SELECT gas_owed_wei FROM users WHERE id = ?', [userId])
@@ -148,7 +171,7 @@ export async function spendGd(input: User, amount: bigint, request: { id: string
       // Never split a purchase between the agent wallet and the user's wallet.
       const owedFromWallet = user.claimerActive ? p.owedWei : pos(p.owedWei - p.agentWei)
       const source = !user.claimerActive && p.agentAvailWei >= walletPart ? 'jar' : pos(p.pullableWei - owedFromWallet) >= walletPart ? 'wallet' : null
-      if (!source) throw new Error('One wallet must cover this purchase after reserving outstanding fees. Move funds explicitly or choose a smaller amount.')
+      if (!source) throw new Error(cannotCoverMessage(user, p, walletPart, owedFromWallet))
       // Charge only the reviewed amount. Legacy gas debt stays reserved for
       // separate reconciliation; it must not be appended to an approved purchase.
       const fees = 0n

@@ -6,6 +6,7 @@ import { atomic, run } from './db'
 import { billPurchaseProblem, serverConfig, testNumbersAllowed } from './env'
 import { withMoneyLock } from './money-lock'
 import { gdForNgn } from './price'
+import { afterStatusCheck, alertProviderRefusal } from './provider-refusal'
 import { getProviderByName, getTopupProvider, type TopupResult } from './providers'
 import { createUser } from './users'
 import { accountForWallet } from './wallet-authorization'
@@ -284,11 +285,13 @@ export async function advancePartnerOrder(order: PartnerOrder): Promise<PartnerO
           outcome = { state: 'pending', reference: o.reference! }
         }
         await save(o.id, { outcome: JSON.stringify(outcome) })
+        void alertProviderRefusal(o.provider!, outcome)
       }
       o = (await getPartnerOrder(o.partner, o.id))!
     } else if (o.status === 'submitted' && o.outcome?.state !== 'success' && o.outcome?.state !== 'failed') {
-      const outcome = await getProviderByName(o.provider!).getStatus(o.reference!).catch(() => ({ state: 'pending' as const, reference: o.reference! }))
-      // "not_found" is not a failure: the purchase may still land. An operator resolves it.
+      const live = await getProviderByName(o.provider!).getStatus(o.reference!).catch(() => ({ state: 'pending' as const, reference: o.reference! }))
+      const outcome = afterStatusCheck(o.outcome, live)
+      // "not_found" alone is not a failure: the purchase may still land. An operator resolves it.
       if (outcome.state !== 'not_found') await save(o.id, { outcome: JSON.stringify(outcome) })
       o = (await getPartnerOrder(o.partner, o.id))!
     }
