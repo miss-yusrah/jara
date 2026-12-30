@@ -171,7 +171,7 @@ test('a purchase cannot combine two individually insufficient wallets', async ()
   chain.gdBalance = async () => amount(500)
   chain.gdAllowance = async () => amount(500)
   process.env.CHAIN_MODE = 'celo'
-  try { await assert.rejects(spend.spendGd(user, amount(700), { id: `${user.id}:split`, jar: 'ai' }), /One wallet must cover/) }
+  try { await assert.rejects(spend.spendGd(user, amount(700), { id: `${user.id}:split`, jar: 'ai' }), /This costs G\$ 700\. Your Jara-managed wallet has G\$ 500 and your own wallet G\$ 500, and one wallet has to pay the whole amount\. Nothing was charged/) }
   finally { process.env.CHAIN_MODE = 'mock'; Object.assign(chain, originals) }
 })
 
@@ -492,4 +492,17 @@ test('a shared signer lock queues the second caller instead of failing it', asyn
   setTimeout(release, 300)
   await Promise.all([first, second])
   assert.deepEqual(order, ['first', 'second'])
+})
+
+test('when no wallet can pay, the message says why in plain words: the spending limit, the balance, or spending not turned on', () => {
+  const upgraded = { claimerActive: true }
+  const power = (o) => ({ mode: 'wallet', agentWei: 0n, owedWei: 0n, agentAvailWei: 0n, walletWei: 0n, allowanceWei: 0n, pullableWei: 0n, totalWei: 0n, ...o })
+  // ₦1,000 electricity at G$ 6,800 with the default G$ 5,000 limit and plenty of G$.
+  assert.match(spend.cannotCoverMessage(upgraded, power({ walletWei: amount(9000), allowanceWei: amount(5000) }), amount(6800), 0n),
+    /^This costs G\$ 6,800, but your spending limit lets Jara use only G\$ 5,000 more today\. Nothing was charged\. .*“Raise limit”/)
+  assert.match(spend.cannotCoverMessage(upgraded, power({ walletWei: amount(3000), allowanceWei: amount(10000) }), amount(6800), 0n),
+    /^This costs G\$ 6,800, but your wallet has G\$ 3,000\. Nothing was charged\./)
+  assert.match(spend.cannotCoverMessage(upgraded, power({ walletWei: amount(9000) }), amount(6800), 0n), /isn’t allowed to spend from your wallet yet.*“Let Jara spend”/)
+  assert.match(spend.cannotCoverMessage(upgraded, power({ walletWei: amount(9000), allowanceWei: amount(7000) }), amount(6800), amount(500)),
+    /only G\$ 6,500 more today \(G\$ 500 is held back for old network fees\)/)
 })

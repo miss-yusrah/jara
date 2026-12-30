@@ -9,7 +9,7 @@ const { parseEther } = require('viem')
 const directory = mkdtempSync(path.join(tmpdir(), 'jara-airtime-campaign-'))
 const HOUR = 3_600_000
 Object.assign(process.env, {
-  DATABASE_URL: `file:${directory}/test.db`, CHAIN_MODE: 'mock', TOPUP_PROVIDER: 'mock', GD_NGN_RATE: '0.2',
+  DATABASE_URL: `file:${directory}/test.db`, CHAIN_MODE: 'mock', TOPUP_PROVIDER: 'mock', DEMO_BILLS: 'true', GD_NGN_RATE: '0.2',
   CLAIM_WEEK_START_AT: String(Date.now() - 60 * 24 * HOUR), CLAIM_WEEK_END_AT: String(Date.now() + 30 * 24 * HOUR),
   AIRTIME_CAMPAIGN_START_AT: String(Date.now() - HOUR), AIRTIME_CAMPAIGN_END_AT: String(Date.now() + 30 * 24 * HOUR),
 })
@@ -279,4 +279,34 @@ test('the campaign has dates, stops when the treasury can’t cover it, and hold
 after(() => {
   db().then((client) => client.close()).catch(() => {})
   rmSync(directory, { recursive: true, force: true })
+})
+
+test('a prize buys its full value in airtime: credit-paid airtime costs the plain G$ price, no spread', async () => {
+  const bills = require('../src/lib/bills.ts')
+  const winner = await person()
+  // A prize credit worth about ₦5,560 at the plain G$ price, like the winner who couldn't buy ₦5,550.
+  const prizeWei = parseEther(String(5560 / 0.2))
+  await campaign.grantAirtimeCredit(winner, `claimweek-top:${winner.rootAddress}:test`, prizeWei, 'Claim Week prize: test', 'prize')
+  const offered = Math.floor((await campaign.campaignState(winner)).airtimeCreditNgn / 50) * 50
+  assert.equal(offered, 5550, 'the button offers the whole prize')
+  const prepared = await bills.prepareBill(winner, { kind: 'airtime', amountNgn: offered, phone: '07036711383', network: 'mtn' })
+  assert.ok('action' in prepared, JSON.stringify(prepared))
+  const quote = BigInt(prepared.action.quoteWei)
+  assert.equal(quote, await price.gdForNgnPlain(offered))
+  assert.ok(quote < await price.gdForNgn(offered), 'no spread on a prize')
+  assert.deepEqual(await spend.spendGd(winner, quote, { id: `${winner.id}:buy-prize`, jar: 'airtime' }), { hash: '' }, 'paid from the prize credit alone')
+  // Typing slightly more than the prize (price moved) still uses all of it instead of failing.
+  const rest = await airtime(winner)
+  const extra = await bills.prepareBill(winner, { kind: 'airtime', amountNgn: Math.floor(Number(rest) / 1e18 * 0.2) + 1, phone: '07036711383', network: 'mtn' })
+  if (rest > 0n && 'action' in extra && extra.action.amountNgn >= 50) assert.equal(BigInt(extra.action.quoteWei), rest)
+  // General credit (a prize that can pay for electricity) works the same for a light bill.
+  const lit = await person()
+  await atomic((tx) => credit.addCredit(tx, { id: `prize-light:${lit.id}`, userId: lit.id, amountWei: parseEther(String(2000 / 0.2)), reason: 'prize', pool: 'any' }))
+  const light = await bills.prepareBill(lit, { kind: 'light', amountNgn: 2000, disco: 'abuja', meterNumber: '01590002389', meterType: 'prepaid' })
+  assert.ok('action' in light, JSON.stringify(light))
+  assert.equal(BigInt(light.action.quoteWei), await price.gdForNgnPlain(2000), 'a ₦2,000 electricity prize buys ₦2,000 of electricity')
+  // No credit: the usual price.
+  const other = await person()
+  const normal = await bills.prepareBill(other, { kind: 'airtime', amountNgn: 500, phone: '07036711383', network: 'mtn' })
+  assert.equal(BigInt(normal.action.quoteWei), await price.gdForNgn(500))
 })

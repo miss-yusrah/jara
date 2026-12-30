@@ -28,6 +28,11 @@ export async function ngnPerGd(): Promise<number> {
 }
 
 /** G$ (wei) needed to pay a naira amount, including the spread that covers swap + fees. */
+/** G$ (wei) for this much naira at the plain G$ price, no spread: what Jara charges when its own credit (a prize) pays. */
+export async function gdForNgnPlain(ngn: number): Promise<bigint> {
+  return parseEther((ngn / (await ngnPerGd())).toFixed(6))
+}
+
 export async function gdForNgn(ngn: number): Promise<bigint> {
   const rate = await ngnPerGd()
   const gd = (ngn / rate) * (1 + serverConfig().pricing.spreadBps / 10_000)

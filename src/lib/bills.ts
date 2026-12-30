@@ -21,7 +21,8 @@ import { atomic } from './db'
 import { run } from './db'
 import { billPurchaseProblem, serverConfig, testNumbersAllowed } from './env'
 import { getJars, syncJars, withUserLock } from './jars'
-import { gdForNgn } from './price'
+import { creditWei, poolsFor } from './credit'
+import { gdForNgn, gdForNgnPlain } from './price'
 import { getProviderByName, getTopupProvider, type TopupResult } from './providers'
 import { sendMessage } from './telegram'
 import { getUserById, updateActivity, type PendingAction, type User } from './users'
@@ -91,8 +92,22 @@ export async function prepareBill(
     action.meterNumber = meter
   }
   if (action.amountNgn > maxBillNgn) return { error: `I can only pay up to ${formatNgn(maxBillNgn)} at once for now.` }
-  action.quoteWei = String(await gdForNgn(action.amountNgn))
+  action.quoteWei = String(await prizeQuote(user, action) ?? await gdForNgn(action.amountNgn))
   return { action }
+}
+
+/**
+ * A bill paid with Jara credit (Claim Week prizes, the campaign's free airtime, other giveaways) is paid with
+ * Jara's own money, so it costs the plain G$ price with no spread, and a winner can spend the whole prize:
+ * airtime and data from airtime or general credit, electricity from general credit. When the credit falls
+ * just short (the G$ price moved since it was shown, by up to 2%), the purchase takes all of it. Otherwise
+ * (credit well short) the usual price applies and the wallet pays the rest.
+ */
+async function prizeQuote(user: User, action: PendingAction): Promise<bigint | null> {
+  const [plain, ...pools] = await Promise.all([gdForNgnPlain(action.amountNgn), ...poolsFor(action.kind).map((pool) => creditWei(user.id, undefined, pool))])
+  const credit = pools.reduce((sum, wei) => sum + wei, 0n)
+  if (credit <= 0n || credit * 100n < plain * 98n) return null
+  return credit < plain ? credit : plain
 }
 
 function matchPlanName<T extends { name: string }>(plans: T[], name?: string): T | undefined {

@@ -1,5 +1,6 @@
 import { run } from './db'
 import { streakConfig } from './streak/service'
+import { claimWeekPublic } from './claim-week'
 import { backfillExamResults } from './exam-results'
 
 // Public metrics for /metrics: totals only, never a name, wallet or anything that points to a person.
@@ -23,7 +24,7 @@ async function compute() {
   const weekAgo = now - 7 * DAY
   const since = now - 30 * DAY
 
-  const [users, claims, bills, cash, rewards, referral, days, moved] = await Promise.all([
+  const [users, claims, bills, cash, rewards, referral, days, moved, firsts] = await Promise.all([
     one(`SELECT COUNT(*) AS total,
            SUM(CASE WHEN connected = 1 OR (joined_via IS NOT NULL AND root_address IS NOT NULL) THEN 1 ELSE 0 END) AS gd,
            SUM(CASE WHEN joined_via IS NOT NULL THEN 1 ELSE 0 END) AS partner,
@@ -47,6 +48,10 @@ async function compute() {
     run(`SELECT type, COUNT(*) AS n, COALESCE(SUM(CAST(amount_wei AS REAL)), 0) AS wei FROM activity
          WHERE status = 'done' AND amount_wei IS NOT NULL AND amount_wei != '0' AND type IN (${CIRCULATION.map(() => '?').join(',')})
          GROUP BY type`, [...CIRCULATION]),
+    // New this week, by what they did first: their first G$ claim (so verified and set up) and their first airtime.
+    one(`SELECT
+           (SELECT COUNT(*) FROM (SELECT MIN(created_at) AS f FROM activity WHERE type = 'claim' AND status = 'done' AND amount_wei != '0' GROUP BY user_id) WHERE f >= ?) AS claimed,
+           (SELECT COUNT(*) FROM (SELECT MIN(created_at) AS f FROM activity WHERE type = 'pay' AND jar = 'airtime' AND status = 'done' GROUP BY user_id) WHERE f >= ?) AS airtime`, [weekAgo, weekAgo]),
   ])
   const byKind = Object.fromEntries(CIRCULATION.map((type) => {
     const r = moved.rows.find((x) => x.type === type)
@@ -78,7 +83,7 @@ async function compute() {
 
   return {
     updatedAt: now,
-    users: { total: n(users.total), goodDollar: n(users.gd), viaPartners: n(users.partner), newThisWeek: n(users.week) },
+    users: { total: n(users.total), goodDollar: n(users.gd), viaPartners: n(users.partner), newThisWeek: n(users.week), firstClaimThisWeek: n(firsts.claimed), firstAirtimeThisWeek: n(firsts.airtime) },
     claims: { count: n(claims.n), gd: gdOf(claims.wei), people: n(claims.people), thisWeek: n(claims.week) },
     airtime: bill('airtime'),
     data: bill('data'),
@@ -89,6 +94,7 @@ async function compute() {
     referrals: { count: n(referral.n), gd: Math.round(n(referral.gd)) },
     circulation,
     bounty: await bountyStats(),
+    claimWeek: await claimWeekPublic(now).catch(() => null),
     exams: await examStats(now),
     library: await libraryStats(),
     daily,
