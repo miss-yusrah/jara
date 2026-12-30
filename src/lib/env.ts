@@ -132,6 +132,8 @@ export function serverConfig() {
       botToken: process.env.TELEGRAM_BOT_TOKEN ?? '',
       botUsername: process.env.TELEGRAM_BOT_USERNAME ?? '',
       webhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET ?? '',
+      /** Private chat that gets operator alerts (e.g. FalconPay is out of money). */
+      opsChatId: process.env.OPS_TELEGRAM_CHAT_ID ?? '',
     },
     provider,
     /** Real and simulated money never mix: see MoneyMode. */

@@ -211,3 +211,23 @@ test('a failed identity lookup is retried by the cron, not skipped', async () =>
     assert.ok((await partner.getPartnerOrder('goodbuild', o.id)).accountId)
   } finally { partner.partnerChain.rootOf = rootOf }
 })
+
+test('an order refused for a low provider balance is refunded: at once, or when the refusal is confirmed later', async () => {
+  const { buyAirtime, getStatus } = provider
+  const message = 'Insufficient balance. Required: 98.5, Spendable: 20'
+  process.env.PARTNER_DAILY_NGN = '100000'
+  try {
+    provider.buyAirtime = async ({ reference }) => ({ state: 'failed', reference, message, refused: true })
+    const now = await quote()
+    assert.equal((await partner.confirmPartnerAirtime('goodbuild', now.id, await pay(PAYER, now.id, BigInt(now.quoteWei)))).status, 'refunded')
+    provider.buyAirtime = async ({ reference }) => ({ state: 'pending', reference, message, refused: true })
+    provider.getStatus = async (reference) => ({ state: 'pending', reference })
+    const later = await quote()
+    assert.equal((await partner.confirmPartnerAirtime('goodbuild', later.id, await pay(PAYER, later.id, BigInt(later.quoteWei)))).status, 'submitted')
+    await partner.settlePartnerOrders()
+    assert.equal((await partner.getPartnerOrder('goodbuild', later.id)).outcome.message, message)
+    provider.getStatus = async (reference) => ({ state: 'not_found', reference })
+    await partner.settlePartnerOrders()
+    assert.equal(await status(later.id), 'refunded')
+  } finally { Object.assign(provider, { buyAirtime, getStatus }); process.env.PARTNER_DAILY_NGN = '1000' }
+})

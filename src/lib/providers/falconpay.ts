@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { DISCO_INFO, type Disco, type MeterType, type Network } from '@/lib/catalog'
 import { serverConfig } from '@/lib/env'
+import { afterStatusCheck } from '@/lib/provider-refusal'
 import type { DataPlan, MeterVerification, TopupProvider, TopupResult } from './types'
 
 // FalconPay bills API — https://business.falconpay.ng/developer/docs
@@ -71,6 +72,9 @@ const DISCO_MATCH: Record<Disco, RegExp> = {
 /** Bill statuses FalconPay uses for a delivered or a declined purchase. */
 const DONE = /^(completed|successful|success|delivered)$/i
 const FAILED = /^(failed|declined|reversed|refunded|cancelled)$/i
+/** Replies that mean our own FalconPay account can't pay: too little money in it, or a debit restriction. */
+const ACCOUNT_REFUSED = /^insufficient balance\b|post-no-debit restriction/i
+const refusal = (message?: string) => (message && ACCOUNT_REFUSED.test(message) ? { refused: true } : {})
 
 export class FalconPayProvider implements TopupProvider {
   readonly name = 'falconpay'
@@ -190,7 +194,7 @@ export class FalconPayProvider implements TopupProvider {
       if (variationCode) q.set('variation_code', variationCode)
       const quote = await this.request<{ face_amount: number; amount_to_be_debited: number; quote_token: string; quote_exp: number }>('GET', `/api/bills/quote?${q}`)
       if (quote.status !== 200 || !quote.json.data?.quote_token) {
-        return { state: 'failed', reference, message: quote.json.message || 'Could not price this purchase' }
+        return { state: 'failed', reference, message: quote.json.message || 'Could not price this purchase', ...refusal(quote.json.message) }
       }
       const qd = quote.json.data
       body = {
@@ -207,7 +211,8 @@ export class FalconPayProvider implements TopupProvider {
         ...(input.phone ? { phone: input.phone } : {}),
       }
     } catch (err) {
-      return { state: 'failed', reference, message: err instanceof Error ? err.message : 'FalconPay unavailable' }
+      const message = err instanceof Error ? err.message : 'FalconPay unavailable'
+      return { state: 'failed', reference, message, ...refusal(message) }
     }
 
     let res: { status: number; json: FalconResponse<BillData> }
@@ -220,7 +225,12 @@ export class FalconPayProvider implements TopupProvider {
       console.error('[falconpay] /bills/pay transport error', reference, err)
       return { state: 'pending', reference, message: 'No response from FalconPay yet' }
     }
-    return interpretPay(res.status, res.json, reference)
+    const outcome = interpretPay(res.status, res.json, reference)
+    if (!outcome.refused) return outcome
+    // The refusal alone isn't proof: this reference may have been sent before. Only a refusal FalconPay
+    // also has no record of is a failure; otherwise the saved refusal is checked again later.
+    const live = await this.getStatus(reference).catch(() => ({ state: 'pending' as const, reference }))
+    return afterStatusCheck(outcome, live)
   }
 
   async getStatus(reference: string): Promise<TopupResult> {
@@ -229,6 +239,8 @@ export class FalconPayProvider implements TopupProvider {
     if (status !== 200 || !json.data) return { state: 'pending', reference, message: json.message }
     const d = json.data
     const base = resultBase(d, reference, json.message)
+    // An unknown reference comes back as HTTP 200 with this status, not as a 404.
+    if (d.status === 'not_found' && !d.transaction_reference && (!d.reference || d.reference === reference)) return { ...base, state: 'not_found' }
     if (d.settled === false || (d.reference && d.reference !== reference)) return { ...base, state: 'pending' }
     if (d.status && FAILED.test(d.status)) return { ...base, state: 'failed' }
     if (d.status && DONE.test(d.status)) return { ...base, state: 'success' }
@@ -280,8 +292,9 @@ function interpretPay(status: number, json: FalconResponse<BillData>, reference:
     if (d.status && FAILED.test(d.status)) return { ...base, state: 'failed' }
     if (status === 200 && d.status && DONE.test(d.status)) return { ...base, state: 'success' }
   }
-  return { ...base, state: 'pending' } // HTTP errors alone never authorize a refund.
-
+  // HTTP errors alone never authorize a refund. A refusal about our own account, with no purchase
+  // attached, is marked so buy() can confirm it.
+  return { ...base, state: 'pending', ...(d.status || d.transaction_reference ? {} : refusal(base.message)) }
 }
 
 /**

@@ -105,4 +105,68 @@ test('a bill the provider still reports pending needs force; a final answer sett
   assert.equal(await chain.gdBalance(user.agentAddress), amount(900))
 })
 
+const LOW = 'Insufficient balance. Required: 98.5, Spendable: 20'
+
+test('a purchase refused for a low provider balance is refunded at once', async () => {
+  const user = await fixture()
+  const prepared = await bills.prepareBill(user, { kind: 'airtime', amountNgn: 100, network: 'mtn', phone: '08031234567', id: 'refused' })
+  const original = provider.buyAirtime
+  provider.buyAirtime = async ({ reference }) => ({ state: 'failed', reference, message: LOW, refused: true })
+  let result
+  try { result = await bills.payBill(user, prepared.action) } finally { provider.buyAirtime = original }
+  assert.equal(result.ok, false)
+  assert.ok(!result.pending)
+  await bills.payBill(user, prepared.action)
+  assert.equal(await chain.gdBalance(user.agentAddress), amount(1000), 'refunded once')
+})
+
+test('an unconfirmed refusal keeps its reason, and is refunded once the provider has no record of it', async () => {
+  const user = await fixture()
+  const prepared = await bills.prepareBill(user, { kind: 'airtime', amountNgn: 100, network: 'mtn', phone: '08031234567', id: 'refused-later' })
+  const { buyAirtime, getStatus } = provider
+  provider.buyAirtime = async ({ reference }) => ({ state: 'pending', reference, message: LOW, refused: true })
+  provider.getStatus = async (reference) => ({ state: 'pending', reference, message: 'lookup' })
+  try {
+    assert.equal((await bills.payBill(user, prepared.action)).pending, true)
+    assert.equal((await bills.payBill(user, prepared.action)).pending, true)
+    const saved = JSON.parse((await run('SELECT data FROM money_requests WHERE user_id = ?', [user.id])).rows[0].data)
+    assert.equal(saved.outcome.message, LOW)
+    assert.equal(await chain.gdBalance(user.agentAddress), amount(900))
+    provider.getStatus = async (reference) => ({ state: 'not_found', reference })
+    assert.equal((await bills.payBill(user, prepared.action)).ok, false)
+  } finally { Object.assign(provider, { buyAirtime, getStatus }) }
+  assert.equal(await chain.gdBalance(user.agentAddress), amount(1000))
+})
+
+test('the operator is told once, and again only if the message did not arrive or hours have passed', async () => {
+  const { alertProviderRefusal } = require('../src/lib/provider-refusal.ts')
+  const refused = { state: 'failed', reference: 'JARA-secret-ref', message: LOW, refused: true }
+  const originalFetch = global.fetch
+  const sent = []
+  let ok = false
+  global.fetch = async (url, init) => { sent.push(JSON.parse(init.body)); return Response.json(ok ? { ok, result: { message_id: 1 } } : { ok, description: 'down' }) }
+  Object.assign(process.env, { TELEGRAM_BOT_TOKEN: 'test', OPS_TELEGRAM_CHAT_ID: '12345' })
+  try {
+    await run('DELETE FROM app_flags WHERE name = ?', ['provider-refusal-alert'])
+    await alertProviderRefusal('falconpay', { state: 'failed', reference: 'x', message: 'Wrong number' })
+    assert.equal(sent.length, 0, 'an ordinary decline is not an alert')
+    await alertProviderRefusal('falconpay', refused)
+    ok = true
+    await alertProviderRefusal('falconpay', refused)
+    assert.equal(sent.length, 2, 'retried because the first did not arrive')
+    await Promise.all([1, 2, 3].map(() => alertProviderRefusal('falconpay', refused)))
+    assert.equal(sent.length, 2)
+    assert.equal(sent[1].chat_id, '12345')
+    assert.match(sent[1].text, /Insufficient balance/)
+    assert.doesNotMatch(sent[1].text, /JARA-secret-ref/)
+    await run('UPDATE app_flags SET at = ? WHERE name = ?', [Date.now() - 7 * 3_600_000, 'provider-refusal-alert'])
+    await alertProviderRefusal('falconpay', refused)
+    assert.equal(sent.length, 3)
+  } finally {
+    global.fetch = originalFetch
+    delete process.env.TELEGRAM_BOT_TOKEN
+    delete process.env.OPS_TELEGRAM_CHAT_ID
+  }
+})
+
 after(async () => { ;(await db()).close(); rmSync(directory, { recursive: true, force: true }) })

@@ -23,6 +23,7 @@ import { billPurchaseProblem, serverConfig, testNumbersAllowed } from './env'
 import { getJars, syncJars, withUserLock } from './jars'
 import { creditWei, poolsFor } from './credit'
 import { gdForNgn, gdForNgnPlain } from './price'
+import { afterStatusCheck, alertProviderRefusal } from './provider-refusal'
 import { getProviderByName, getTopupProvider, type TopupResult } from './providers'
 import { sendMessage } from './telegram'
 import { getUserById, updateActivity, type PendingAction, type User } from './users'
@@ -203,8 +204,9 @@ export async function payBill(user: User, action: PendingAction): Promise<BillRe
         data.outcome = { state: 'pending', reference: data.reference }
       }
       await request.save(data)
+      void alertProviderRefusal(data.provider, data.outcome)
     } else if (data.phase === 'submitted' && data.outcome?.state !== 'success' && data.outcome?.state !== 'failed') {
-      data.outcome = await provider.getStatus(data.reference).catch(() => ({ state: 'pending' as const, reference: data.reference }))
+      data.outcome = afterStatusCheck(data.outcome, await provider.getStatus(data.reference).catch(() => ({ state: 'pending' as const, reference: data.reference })))
       await request.save(data)
     }
     const explorerUrl = txHash && serverConfig().chain.mode === 'celo' ? CELOSCAN_TX(txHash) : undefined
@@ -310,8 +312,9 @@ async function settleLegacyBill(user: User, row: import('@libsql/client').Row) {
 }
 
 // ── Support: bills stuck at "processing" ──────────────────────────────────────────────────────────
-// A purchase the provider turned away with an error (for example a low FalconPay balance) stays
-// processing forever: an error never proves it failed, so Jara never resends or refunds on its own.
+// A purchase the provider turned away with an unclear error stays processing: an error never proves it
+// failed, so Jara never resends or refunds on its own. (A low or restricted FalconPay account is clear:
+// see provider-refusal.ts. Those are refunded without anyone's help.)
 // An operator resolves those here, after checking the provider's dashboard.
 
 const STUCK_MIN_AGE_MS = 10 * 60_000

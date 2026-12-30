@@ -15,6 +15,8 @@ export interface TopupResult {
   /** Provider's own status word, e.g. "delivered". */
   providerStatus?: string
   message?: string
+  /** The provider turned the purchase away because of Jara's own account (out of money, or restricted). */
+  refused?: boolean
   /** Prepaid electricity token for the customer's meter. */
   token?: string
   /** e.g. "79.9 kWh" */
