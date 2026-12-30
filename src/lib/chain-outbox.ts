@@ -1,5 +1,5 @@
 import type { Row } from '@libsql/client'
-import { createPublicClient, createWalletClient, http, keccak256, parseAbi, parseEventLogs, type Address, type Hex } from 'viem'
+import { createPublicClient, createWalletClient, http, keccak256, parseAbi, parseEventLogs, parseTransaction, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { celo } from 'viem/chains'
 import { run } from './db'
@@ -17,6 +17,44 @@ export class TransferRevertedError extends Error {
 interface TransferExpectation { token: Address; from: Address; to: Address; amount: string }
 const transferAbi = parseAbi(['event Transfer(address indexed from, address indexed to, uint256 value)'])
 
+// A transaction is replaced only once the one that took its nonce is this many blocks deep.
+const DEAD_AFTER_BLOCKS = 60n
+
+function nonceOf(raw: unknown): number | null {
+  try {
+    return parseTransaction(raw as Hex).nonce ?? 0
+  } catch {
+    return null
+  }
+}
+
+/** The lowest nonce this sender can still use, going by its own mined transactions. */
+async function nextNonceFloor(sender: string): Promise<number> {
+  const last = (await run("SELECT raw FROM chain_transactions WHERE sender = ? AND status IN ('confirmed', 'reverted') ORDER BY created_at DESC, rowid DESC LIMIT 1", [sender])).rows[0]
+  const nonce = last ? nonceOf(last.raw) : null
+  return nonce === null ? 0 : nonce + 1
+}
+
+/**
+ * Forget a pending transaction that can never be mined, because another of this sender's saved
+ * transactions was mined with the same nonce. Returns true if it was dropped, so its operation can be
+ * signed again. A missing receipt alone proves nothing: without the winner's receipt it stays pending.
+ */
+async function dropIfDead(row: Row): Promise<boolean> {
+  if (row.status !== 'pending') return false
+  const nonce = nonceOf(row.raw)
+  if (nonce === null) return false
+  const mined = (await run("SELECT raw, hash FROM chain_transactions WHERE sender = ? AND status IN ('confirmed', 'reverted') AND created_at <= ? ORDER BY created_at DESC, rowid DESC LIMIT 50", [row.sender, row.created_at])).rows
+  const winner = mined.find((other) => other.hash !== row.hash && nonceOf(other.raw) === nonce)
+  if (!winner) return false
+  const publicClient = createPublicClient({ chain: celo, transport: http(serverConfig().chain.rpcUrl) })
+  const receipt = await publicClient.getTransactionReceipt({ hash: winner.hash as Hex }).catch(() => null)
+  if (!receipt || await publicClient.getBlockNumber() < receipt.blockNumber + DEAD_AFTER_BLOCKS) return false
+  const dropped = await run("DELETE FROM chain_transactions WHERE id = ? AND hash = ? AND status = 'pending'", [row.id, row.hash])
+  if (dropped.rowsAffected) console.warn('[chain] dropped a transaction whose nonce was used by another', row.id, row.hash, 'nonce', nonce, 'used by', winner.hash)
+  return dropped.rowsAffected > 0
+}
+
 // Persist the signed bytes BEFORE broadcasting. Replaying those bytes has the
 // same hash and nonce, including after a crash between broadcast and response.
 export async function durableTransaction(id: string, key: Hex, input: { to: Address; data?: Hex; value?: bigint; transfer?: TransferExpectation }) {
@@ -28,17 +66,21 @@ export async function durableTransaction(id: string, key: Hex, input: { to: Addr
   return withMoneyLock(`signer:${account.address.toLowerCase()}`, async () => {
     let row = (await run('SELECT * FROM chain_transactions WHERE id = ?', [id])).rows[0]
     if (row && (row.intent !== intent || row.sender !== account.address.toLowerCase())) throw new Error('Transaction intent does not match its saved request.')
+    if (row && await dropIfDead(row).catch(() => false)) row = undefined as unknown as Row
     if (!row) {
       // Do not assign a second transaction the nonce of an unconfirmed one.
       let pending = (await run("SELECT * FROM chain_transactions WHERE sender = ? AND status = 'pending'", [account.address.toLowerCase()])).rows[0]
       if (pending) {
         // An earlier transaction from this signer timed out. Usually it has landed by now: settle it, then go on.
-        await settleSignedTransaction(pending).catch(() => undefined)
+        if (!await dropIfDead(pending).catch(() => false)) await settleSignedTransaction(pending).catch(() => undefined)
         pending = (await run("SELECT id FROM chain_transactions WHERE sender = ? AND status = 'pending'", [account.address.toLowerCase()])).rows[0]
       }
       if (pending) throw new TransferPendingError()
       const prepared = await wallet.prepareTransactionRequest({ to: input.to, data: input.data, value: input.value })
-      const raw = await wallet.signTransaction(prepared)
+      // An RPC node that is a block behind reports a nonce we have already used. Signing with it would
+      // leave a transaction that can never be mined, with every later one waiting behind it.
+      const floor = await nextNonceFloor(account.address.toLowerCase())
+      const raw = await wallet.signTransaction(prepared.nonce < floor ? { ...prepared, nonce: floor } : prepared)
       const hash = keccak256(raw)
       await run('INSERT INTO chain_transactions(id, sender, intent, raw, hash, created_at) VALUES (?, ?, ?, ?, ?, ?)', [id, account.address.toLowerCase(), intent, raw, hash, Date.now()])
       row = (await run('SELECT * FROM chain_transactions WHERE id = ?', [id])).rows[0]
@@ -89,6 +131,8 @@ async function settleSignedTransaction(row: Row) {
 export async function recoverChainTransactions() {
   const pending = (await run("SELECT * FROM chain_transactions WHERE status = 'pending' ORDER BY created_at LIMIT 20")).rows
   for (const row of pending) {
-    await withMoneyLock(`signer:${row.sender}`, () => settleSignedTransaction(row)).catch(() => undefined)
+    await withMoneyLock(`signer:${row.sender}`, async () => {
+      if (!await dropIfDead(row).catch(() => false)) await settleSignedTransaction(row)
+    }).catch(() => undefined)
   }
 }
